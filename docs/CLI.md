@@ -545,6 +545,14 @@ addressed to it (the mid-turn hook shows "Delta fragt: <text> — antworte per v
 activity --reply <id> \"<Antwort>\""). Answer with `activity --reply <id> "<answer>"`: field
 `reply: <id>` on the activity packet holding the line.
 
+The worker keeps a bookkeeping of gaps per agent (`operator.ledger`): board not updated, a
+question routed to you without an answer, a question asked only as activity instead of `decide`,
+status "waiting" without a decision card. `next` / `listen` / the mid-turn hook deliver it as ONE
+event `{"type": "ledger", items, new, skipped, thresholds, text}`: a numbered to-do list
+("Buchhaltung im Call, offen (2): 1) … (neu) 2) …"). It wakes only for a gap not reminded of
+yet; still open and already reminded: in `skipped` with the reason. A gap closes by itself once
+its cause is gone (set your board, ask with `decide`, answer the question).
+
 ## How to speak in the call
 
 Everything you send with `say` or `--greet` is read aloud to a person on the phone. **Local style
