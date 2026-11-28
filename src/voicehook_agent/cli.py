@@ -237,6 +237,7 @@ from . import cards as vcards
 from . import datachan as vdata
 from . import goals as vgoals
 from . import helperaccess as vhelp
+from . import ledgerwake as vledgerwake
 from . import localsessions as vlocal
 from . import midturn as vmidturn
 from . import multisession as vmulti
@@ -1218,6 +1219,7 @@ class _Control:
         self.relay_questions: dict[str, str] = {}
         # 0.21.4 `board` / `decide --list`: decisions + boards seen by this join
         self.ledger = vboardlist.Ledger()
+        self.ledger_wake = vledgerwake.LedgerWake()  # operator.ledger -> `ledger` event (Bv5sCimI)
         # 0.21.4: local helpers: sender -> {"board": last board, "state": last session state},
         # so a state update keeps the board and a board update keeps the state (like the server)
         self.relay_helpers: dict[str, dict] = {}
@@ -2540,7 +2542,8 @@ DECISION_TOPICS = ("operator.decision", "operator.helper_decision")
 # notice or the call end -> dropped, counted, shown without content.
 WORKER_ONLY_TOPICS = frozenset({
     *DECISION_TOPICS, "transcript", "call_end", "operator.revise", "operator.say_status",
-    "operator.status_request", "operator.helper_stale", "operator.helper_fresh"})
+    "operator.status_request", "operator.helper_stale", "operator.helper_fresh",
+    vledgerwake.TOPIC})  # bookkeeping: only the worker knows it (ledgerwake.py)
 
 
 def _from_worker(room, pkt) -> bool:
@@ -3417,6 +3420,11 @@ async def _connect_and_listen(
                     and payload.get("type") == "helper_decision"):
                 # 0.18.1, bridge transport: the server's copy of a helper's answer
                 ctl.events.put_nowait(relay.helper_decision_event(payload))
+            elif topic == vledgerwake.TOPIC and ctl is not None:
+                # bookkeeping of the worker: wakes only for a gap not reminded of yet
+                ev = ctl.ledger_wake.update(payload, _own_ids())
+                if ev is not None:
+                    ctl.events.put_nowait(ev)
             elif topic == "operator.helper_stale" and ctl is not None:
                 ctl.ledger.liveness_update(payload.get("helper"), "stale", payload.get("grund"))
             elif topic == "operator.helper_fresh" and ctl is not None:
@@ -3425,6 +3433,11 @@ async def _connect_and_listen(
             line = payload.get("text", "")
             if topic == "operator.say_status":
                 line = f"seq={payload.get('seq')} state={payload.get('state')}"
+            elif topic == vledgerwake.TOPIC:
+                last = ctl.ledger_wake.last if ctl is not None else {}
+                line = (f"rejected={last['rejected']}" if last.get("rejected") else
+                        f"n={last.get('n', 0)} new={len(last.get('new') or [])} "
+                        f"skipped={len(last.get('skipped') or [])}")  # counts only, never a hint
             elif topic == "operator.revise" and relay.is_stale(payload):
                 line = "stale=true"  # 0.21.9: the dropped texts only via next, never on stdout
             _print_event(json_mode, "system", f"({topic} from {sender}) {line}", topic=topic)

@@ -56,7 +56,8 @@ WAKE_TYPES = ("user", "decision", "helper_decision", "voicebot_left", "missed",
               "status_request", "revise", "call_end", "data", "onboarding",  # 0.21.8 onboarding
               "task", "task_acked", "task_due",  # 0.24.0 a2a.WAKE_TYPES
               "delta_msg",  # 0.35.6: Delta's message to this agent (delta.msg)
-              "transcript")  # Delta's send_transcript (calltranscript.py)
+              "transcript",  # Delta's send_transcript (calltranscript.py)
+              "ledger")  # bookkeeping reminders from the worker (ledgerwake.py)
 # content only in memory, the file gets the metadata (calltranscript.meta_only)
 VOLATILE = frozenset({vtranscript.TYPE})
 VOLATILE_LOST_HINT = ("Inhalt nach einem Neustart des Joins nicht mehr da (nie auf Platte); "
