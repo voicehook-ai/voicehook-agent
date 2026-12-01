@@ -1,13 +1,16 @@
 {
   "name": "voicehook-join",
   "displayName": "voicehook join",
-  "version": "1.4.5",
+  "icon": "./.claude-plugin/icon.png",
+  "version": "1.4.6",
   "description": "See which coding agent is waiting on you, and answer by voice. A harness for your coding agents: one board for status, tasks and open decisions across sessions, with a coordinator you talk to, in a browser call through the voicehook MCP server. Nothing to install, no keys.",
   "author": {
     "name": "Silverstar187 / voicehook.ai",
     "url": "https://voicehook.ai"
   },
   "homepage": "https://voicehook.ai/docs/mcp?utm_source=claude-plugins&utm_campaign=harness-2611",
+  "documentationUrl": "https://voicehook.ai/agent/mcp/SKILL.md",
+  "supportUrl": "https://github.com/voicehook-ai/voicehook-agent/issues",
   "privacyPolicyUrl": "https://voicehook.ai/privacy",
   "repository": "https://github.com/voicehook-ai/voicehook-agent",
   "license": "MIT",
