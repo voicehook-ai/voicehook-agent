@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.voicehook-ai/voicehook",
+  "title": "voicehook",
+  "description": "One board for all your coding agents: status, tasks, open decisions. You answer by voice.",
+  "version": "1.1.0",
+  "websiteUrl": "https://voicehook.ai/?utm_source=mcpregistry&utm_campaign=d11-registry",
+  "repository": {
+    "url": "https://github.com/voicehook-ai/voicehook-agent",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://voicehook.ai/mcp?utm_source=mcpregistry&utm_campaign=d11-registry"
+    }
+  ]
+}
