@@ -141,6 +141,17 @@ Session Watcher (0.34.0, named so since 0.35.0): `voicehook-agent connect` once 
 per-call start and no keys to create
 ([caretaker](docs/CLI.md#caretaker-session-watcher-daemon-connect-once-active-in-every-call-0340)).
 
+## How it compares
+
+Tools like Conductor, Claude Squad, Vibe Kanban and HumanLayer start coding agents in parallel and
+isolate them in git worktrees. voicehook does not start agents and has no worktrees. It is the board
+for the human: Claude Code, Codex and opencode sessions that are already running report status,
+tasks and open decisions into one dashboard, and you approve or answer by voice or with a button,
+from the browser or the phone. It works next to any of those orchestrators.
+
+Full comparison with sources:
+[Manage multiple coding agents in parallel: dashboards and approvals compared](https://voicehook.ai/guides/manage-multiple-coding-agents-compared?utm_source=github&utm_campaign=d2-readme).
+
 ## Pricing
 
 About 10 minutes free every day. Prepaid from 10 EUR, no subscription.
