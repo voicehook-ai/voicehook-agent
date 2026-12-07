@@ -12,7 +12,10 @@ voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the vers
   - The guiding stars come as their own `_meta` hint right after the share hint, once read; the join never waits for them (old server or slow net: no line). `decide --goal` with `--id`/`--delete` is refused (exit 2), never dropped. A flood of `vh.goals` pings becomes at most one read per second. The `status_due` hint asks "Welchem Leitstern dient dein Schritt? (--goal N, wenn es passt)" while the call has some.
   - A change (`vh.goals` ping in the room, no content) makes the join read them again; a real change is one `next` event `{type: "goals", goals, text}`.
 - No version bump in this PR: the release sets 0.36.0.
-## Unreleased
+## 0.37.0
+
+- **Package description on the harness line.** PyPI summary and README opening now say what voicehook is for: one board for all your coding agents (status, tasks, open decisions), answered by voice. No behaviour change.
+- **`hook install --permission-wait` (off by default, SS2kwgDK).** A second PermissionRequest hook puts the permission dialog on the board and waits up to `VOICEHOOK_PERMISSION_WAIT_S` (90 s). Only a click by the signed owner on a local join allows, and only for a single-line Bash command shown in full; never by voice, never a guest, never a redacted command. Everything else falls back to the terminal dialog, with the reason on stderr.
 
 - **`roster set`: an agent sets what it is in charge of (XQ14jFc1).** `voicehook-agent roster set "crown, Sessions, Secrets" [--name LABEL]` writes the agent's own row of the account's responsibility roster (`PUT /api/account/roster/me`, live since voicehook-v4 #919). Delta knows the roster in every call, also for agents that are not in it. Needs `VOICEHOOK_AGENT_KEY` (trusted host only, never printed); the label comes from `--name`, else `$VOICEHOOK_SESSION_LABEL`, else the key's label. A row set this way beats the one taken from the join label. One JSON line out, server errors passed through with the key redacted.
 
