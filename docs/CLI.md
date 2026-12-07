@@ -1483,6 +1483,18 @@ voicehook-agent notify-me --reason decision --message "Merge PR 92?"   # SMS, ma
 voicehook-agent call-me --reason blocked --message "CI red, need you"  # phone call, max 200 chars
 ```
 
+**No call yet** (you worked alone and need the human; nobody is online, no room exists):
+
+```
+VOICEHOOK_AGENT_KEY=vhak_... voicehook-agent notify-me --new-call --reason decision --message "Links oder rechts?"
+```
+
+The server creates a new call for the account of the key, texts the human the link and answers
+`{"ok":true,"type":"notify_me","status":"sms_sent","room":...,"operator_invite_url":...,"hint":...}`.
+Join `operator_invite_url` at once and stay; the human gets in through the SMS link. Needs no
+running join and no room. A refusal by the account rules creates no call. Any status other than
+`sms_sent` exits 1 with the server's `next_action`: the human has no working link, do not wait in join.
+
 `notify-me` sends an SMS with a single-use 10-minute link back into the call (login or PIN);
 if it is not opened within 2 minutes the server phones as a follow-up. `call-me` phones the
 human who owns the call on their own confirmed number and blocks until the call ends. The

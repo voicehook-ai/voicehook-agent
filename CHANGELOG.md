@@ -14,6 +14,8 @@ voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the vers
 - No version bump in this PR: the release sets 0.36.0.
 ## Unreleased
 
+- **`notify-me --new-call`: reach the human when nobody is in a call (Oliver 07.12.).** An agent that worked alone for hours and needs a decision runs `voicehook-agent notify-me --new-call --reason decision [--message T]`: no running join, no room. The server (`POST /api/agent/notify_me`, voicehook-v4 #1053) creates a new call for the account of `VOICEHOOK_AGENT_KEY`, texts the human the single-use link and returns `room` and `operator_invite_url`; join that link at once. The account's rules decide as before (`{"status":"refused","why":...}`, no call is created). `sms_failed` and other non-sent states exit 1 and carry the server's `next_action` (do not wait in join). The key goes to trusted hosts only and never appears in output or errors.
+
 - **`roster set`: an agent sets what it is in charge of (XQ14jFc1).** `voicehook-agent roster set "crown, Sessions, Secrets" [--name LABEL]` writes the agent's own row of the account's responsibility roster (`PUT /api/account/roster/me`, live since voicehook-v4 #919). Delta knows the roster in every call, also for agents that are not in it. Needs `VOICEHOOK_AGENT_KEY` (trusted host only, never printed); the label comes from `--name`, else `$VOICEHOOK_SESSION_LABEL`, else the key's label. A row set this way beats the one taken from the join label. One JSON line out, server errors passed through with the key redacted.
 
 ## 0.36.3

@@ -4655,6 +4655,59 @@ def _run_roster(args) -> int:
     return 0
 
 
+def _run_notify_new(args) -> int:
+    """`notify-me --new-call --reason R [--message M] [--base URL]`: the agent worked alone, nobody
+    is in a call, and it needs the human. POST /api/agent/notify_me (Bearer = owner agent key): the
+    server creates a new call for that account, texts the human the single-use link and returns
+    room + operator_invite_url. Needs no running join. Prints one JSON line; the key never appears
+    in output or errors."""
+    base = (args.base or os.environ.get("VOICEHOOK_API_BASE") or "https://voicehook.ai").rstrip("/")
+    key = vagentkey.for_base(vagentkey.get(), base)
+    if not key:
+        print(json.dumps({"ok": False, "type": "error", "error": "agent_key_missing",
+                          "detail": f"{vagentkey.ENV} not set or the host is not trusted"}), flush=True)
+        return 2
+    try:
+        req = phone_request("notify_me", args.reason, args.message)   # same checks as in a call
+    except ValueError as e:
+        print(json.dumps({"ok": False, "type": "error", "error": "invalid_value", "detail": str(e)}),
+              flush=True)
+        return 2
+    body_out = {"reason": req["reason"]}
+    if req.get("message"):
+        body_out["message"] = req["message"]
+    headers = {"user-agent": _USER_AGENT, "x-vh-cli": _VERSION, **vagentkey.headers(key)}
+    try:
+        r = httpx.post(f"{base}/api/agent/notify_me", json=body_out, headers=headers,
+                       timeout=PHONE_HTTP_TIMEOUT_S["notify_me"])
+    except httpx.HTTPError as e:
+        print(json.dumps({"ok": False, "type": "error", "error": "network",
+                          "detail": vagentkey.redact(str(e), key)}), flush=True)
+        return 1
+    try:
+        body = r.json()
+    except ValueError:
+        body = {}
+    if r.status_code >= 400 or not isinstance(body, dict):
+        b = body if isinstance(body, dict) else {}
+        err = {404: "not_allowed", 422: "invalid_value", 429: "rate_limited"}.get(r.status_code, "http_error")
+        detail = str(b.get("detail") or (r.text or "")[:200])
+        if r.status_code == 404:   # the server answers every refusal the same way; say what to check
+            detail = (f"refused: needs a valid {vagentkey.ENV} of the account (and a server that has "
+                      "POST /api/agent/notify_me)")
+        print(json.dumps({"ok": False, "type": "error", "status": r.status_code, "error": err,
+                          "detail": vagentkey.redact(detail, key)}), flush=True)
+        return 1
+    out = {"ok": body.get("status") == "sms_sent", "type": "notify_me", **body}
+    url = body.get("operator_invite_url")
+    if body.get("status") == "sms_sent" and url:
+        out["hint"] = ("SMS sent. Join now and stay: voicehook-agent join '<operator_invite_url>' "
+                       "--name <Name> --model <Model> --keep-alive --idle-timeout 0 --json; the human "
+                       "gets in through the SMS link.")
+    print(json.dumps(out, ensure_ascii=False), flush=True)
+    return 0 if out["ok"] else 1
+
+
 def _run_bridge_session(args) -> int:
     """0.13.0 `bridge-session --save JSON [--base URL] | --clear`. Never prints the token."""
     if args.clear:
@@ -5995,6 +6048,15 @@ def main(argv: list[str] | None = None) -> None:
                           help="why: done, blocked or decision")
         p_ph.add_argument("--message", default=None, metavar="TEXT",
                           help=f"optional short text, max {PHONE_MESSAGE_MAX[kind]} chars")
+        if kind == "notify_me":
+            p_ph.add_argument("--new-call", action="store_true", default=False,
+                              help="no call yet (you worked alone and need the human): the server "
+                              "creates a NEW call for the account of VOICEHOOK_AGENT_KEY, texts them "
+                              "the link and returns room + operator_invite_url; join that link at "
+                              "once. Needs no running join and no room")
+            p_ph.add_argument("--base", default=None, metavar="URL",
+                              help="with --new-call: server base (default $VOICEHOOK_API_BASE or "
+                              "https://voicehook.ai)")
         _add_session(p_ph)
     p_wa = sub.add_parser(
         "watch", help="0.32.0: ONE detached watcher per machine while a call is active: keeps "
@@ -6070,6 +6132,8 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(_run_bridge_session(args))
     if args.cmd == "roster":
         sys.exit(_run_roster(args))
+    if args.cmd == "notify-me" and getattr(args, "new_call", False):
+        sys.exit(_run_notify_new(args))
     if args.cmd == "self-update":
         sys.exit(_run_self_update(args.dry_run))
     if args.cmd == "doctor":
