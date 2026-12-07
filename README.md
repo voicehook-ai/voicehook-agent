@@ -6,11 +6,11 @@
 [![Plugin version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fvoicehook-ai%2Fvoicehook-agent%2Fmaster%2Fplugins%2Fvoicehook-join%2F.claude-plugin%2Fplugin.json&query=%24.version&label=plugin&prefix=v&color=7c5cff)](plugins/voicehook-join/.claude-plugin/plugin.json)
 [![CLI version](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fvoicehook-ai%2Fvoicehook-agent%2Fmaster%2Fpyproject.toml&query=%24.project.version&label=cli&prefix=v&color=7c5cff)](pyproject.toml)
 
-**Talk to your coding agents instead of reading their output.**
+**See which coding agent is waiting on you, and answer by voice.**
 
 ![Installing the voicehook-join plugin in Claude Code: two commands, then the plugin is enabled](https://raw.githubusercontent.com/voicehook-ai/voicehook-agent/master/assets/readme/plugin-install.gif)
 
-[voicehook.ai](https://voicehook.ai/?utm_source=github&utm_campaign=d2-readme) is a voice call in the browser.
+[voicehook.ai](https://voicehook.ai/?utm_source=github&utm_campaign=d2-readme) is one board for all your coding agents: status, tasks and open decisions across sessions, with a coordinator you talk to in a browser call.
 Hit "invite agent", hand the link to Claude Code, Codex or opencode, and talk to it
 while it keeps working. Delta, the voice in the call, answers from the status board
 and FAQ your agent keeps up to date, so you hear what is going on without opening a terminal.
