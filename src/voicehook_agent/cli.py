@@ -4065,6 +4065,10 @@ async def _join(
             # (self-update) picks up what was not acked yet, an old one is deleted
             ctl.events = vspool.SpoolQueue(sess_dir)
             ctl.events.before_add = ctl.quiet.attach  # 0.24.0
+            if data_channel:   # 0.37.0 (Oliver 08.12.: "Theo nicht im Call"): ein Datenkanal-Join ist ab dem
+                # Verbinden präsent; ohne arm() kam operator.alive erst nach dem ersten say/next, die Seite
+                # blendete den Chip nach 20 s aus und zeigte "Warte auf deine KI"
+                ctl.events.arm()
             resumed = ctl.events.resume()
             if resumed:
                 _print_event(json_mode, "system", f"event spool: {resumed} unread event(s) "
