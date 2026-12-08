@@ -175,6 +175,26 @@ mid-turn hook shows it as `Seit dem letzten Mal im Call (nicht an dich, nur Kont
 The stdout transcript line is still printed for every turn. Without `wake` (older server)
 everything works as before 0.24.0.
 
+### Weckweg: wake a quiet session in tmux (`join --wake`, Unreleased)
+
+A session that ended its turn and runs no `listen`/`next` hears nothing. With
+`voicehook-agent join ... --wake` (opt-in per session, default off, stored as `"wake": true` in
+the join's `session.json`) the join itself types ONE fixed line into this session's tmux pane
+when a user turn names the session (name/mention) or Delta routes it there
+(`routed_by_delta`), and the session is quiet: no waiting `next`/`listen`, the last one ended at
+least 8 s ago, the turn still unread 8 s after it arrived. The line is always
+`voicehook: Du wirst im Call angesprochen. Lies mit voicehook-agent next.`, never text from the
+call. Only when the pane is provably free: not in copy mode, no dialog (choice, permission
+prompt, `(y/n)`, numbered options) at the bottom, no running turn (`esc to interrupt`), empty
+input field. The text goes in with `send-keys -l`, the pane is checked again, only then
+`Enter`; if anything changed, the text is deleted (BSpace) and no Enter is sent. The pane is
+found only through the process tree (its `#{pane_pid}` is an ancestor of the session's agent
+process); the tmux socket and the agent process must belong to the current user. At most once
+per 60 s per session. Every attempt writes one line to `<join dir>/wake.log` (time, label,
+`getippt` or `übersprungen: <reason>`), never text or pane content. Without tmux (Claude
+Desktop, remote) nothing is typed (`übersprungen: kein tmux`). Emergency off for all sessions:
+`VOICEHOOK_WAKE=0`.
+
 ### Question check reaches the helper (0.22.1)
 
 The server checks board and feed lines for hidden questions (`question_check`). `next` brings
