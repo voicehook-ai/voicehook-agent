@@ -252,6 +252,7 @@ from . import transport as vtransport
 from . import ui as vui
 from . import visual as vvisual
 from . import waitcheck as vwait
+from . import wake as vwake
 from . import watch as vwatch
 from . import watchjoin as vwatchjoin
 
@@ -1315,6 +1316,10 @@ class _Control:
         # memory only; request id -> the waiting `transcript` command
         self.transcripts = vtranscript.Assembler()
         self.transcript_waits: dict[str, asyncio.Future] = {}
+        # Weckweg (wake.py, `join --wake`): types one fixed line into this session's tmux pane
+        # when an addressed turn finds it quiet. None = off (no --wake or no control socket).
+        self.waker: vwake.Waker | None = None
+        self.wake_task: asyncio.Future | None = None
 
     def attach(self, room: rtc.Room) -> None:
         self.room = room
@@ -2350,6 +2355,32 @@ async def _control_handler(ctl: _Control, req: dict) -> dict:
                 "idle_timeout_s": ctl.watchdog.timeout,
                 "peers": sorted(peers, key=lambda d: d["identity"])}
     return {"ok": False, "error": f"unknown cmd {cmd!r}"}
+
+
+def _wake_busy(ctl: _Control) -> str:
+    """'' when the session is quiet for the Weckweg, else why not: a `next`/`listen` waits or
+    ended less than QUIET_GAP_S ago, or the addressed turn was read meanwhile."""
+    if ctl.listening:
+        return "listen läuft"
+    if ctl.listen_end is not None and time.monotonic() - ctl.listen_end < vwake.QUIET_GAP_S:
+        return "listen läuft"
+    if not ctl.events.unread_wake():
+        return "schon gelesen"
+    return ""
+
+
+def _schedule_wake(ctl: _Control) -> None:
+    """One pending wake check per join: after DELAY_S (a listen loop between two `next` takes
+    the turn itself), the waker decides; its tmux calls run in a thread."""
+    if ctl.waker is None or (ctl.wake_task is not None and not ctl.wake_task.done()):
+        return
+
+    async def later() -> None:
+        await asyncio.sleep(vwake.DELAY_S)
+        if ctl.waker is not None and not ctl.leaving:
+            await asyncio.to_thread(ctl.waker.attempt, _wake_busy(ctl))
+
+    ctl.wake_task = asyncio.ensure_future(later())
 
 
 def _waiting_view(ctl: _Control) -> dict:
@@ -3416,6 +3447,8 @@ async def _connect_and_listen(
                         ctl.events.put_nowait(ev)
                         ctl.clock.user()
                         _print_stale(ctl, json_mode)  # 0.13.0
+                        if ctl.waker is not None and vwake.is_trigger(payload, _own_ids()):
+                            _schedule_wake(ctl)   # Weckweg (join --wake)
                     elif ctl.events.armed:
                         ctl.quiet.add(ev, (relay.wake_info(payload) or {}).get("scope", ""))
             # #9 — a fresh user turn supersedes any older queued say.
@@ -3922,6 +3955,7 @@ async def _join(
     updater: _Updater | None = None,
     quiet: bool = False,
     data_channel: bool = False,
+    wake: bool = False,
 ) -> int:
     missing = _missing_self_report(agent_name, model)
     if missing:
@@ -4059,7 +4093,11 @@ async def _join(
                                            # 0.24.1: data-channel mode (--data-channel); broad
                                            # turns do not wake, only addressed turns + own
                                            # decisions. The Stop hook / status read it from here.
-                                           **({"data_channel": True} if data_channel else {})})
+                                           **({"data_channel": True} if data_channel else {}),
+                                           # Weckweg: opt-in of this session (join --wake)
+                                           **({"wake": True} if wake else {})})
+            if wake:
+                ctl.waker = vwake.Waker(agent_name, True, apid, sess_dir / vwake.LOG_NAME)
             vactivity.write_pointer(sess_dir)  # 0.13.0: hook finds us under any home
             # 0.21.5: durable event spool in the session dir (0600); a restart of this join
             # (self-update) picks up what was not acked yet, an old one is deleted
@@ -5714,6 +5752,16 @@ def main(argv: list[str] | None = None) -> None:
              f"spoken; env {QUIET_ENV}=1 works too).",
     )
     p_join.add_argument(
+        "--wake", action="store_true", default=False,
+        help=f"Weckweg (opt-in, default off): when a turn names this session or Delta routes it "
+             f"here while the session is quiet (turn ended, no `next`/`listen` waiting), type ONE "
+             f"fixed line into this session's tmux pane: \"{vwake.TEXT}\". Only when the pane is "
+             f"provably free (empty input field, no dialog, no copy mode, no running turn), at "
+             f"most once per {vwake.RATE_S:g} s, pane found only through the process tree. "
+             f"Without tmux nothing is typed. Log: <join dir>/{vwake.LOG_NAME}. Emergency off: "
+             f"{vwake.ENV_OFF}=0.",
+    )
+    p_join.add_argument(
         "--data-channel", dest="data_channel", action="store_true", default=False,
         help="0.24.1: join as a pure DATA CHANNEL. A user turn then wakes this session (lets "
              "`listen` return / `next` wake you) only when it is addressed to you by name or "
@@ -6326,7 +6374,7 @@ def main(argv: list[str] | None = None) -> None:
                 transport=args.transport, status_due=args.status_due,
                 activity_due=args.activity_due, stale_error=args.stale_error,
                 voice=args.voice, updater=updater, quiet=args.quiet,
-                data_channel=args.data_channel,
+                data_channel=args.data_channel, wake=args.wake,
             ))
         except KeyboardInterrupt:
             rc = 130
