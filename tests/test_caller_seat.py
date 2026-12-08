@@ -97,7 +97,7 @@ def test_c1_not_applicable_or_error_falls_back_to_the_local_identity(state, monk
     assert _seat() == (None, None) and len(calls) == 1 and not cs.path(BASE, SLUG).exists()
 
 
-@pytest.mark.parametrize("bad", [None, "", 7, "has space", "a" * 65, "x/../y"])
+@pytest.mark.parametrize("bad", [None, "", 7, "has space", "a" * 65, "x/../y", "theo-bridge-ab12\n", "\n"])
 def test_c1_identity_from_the_server_must_look_like_one(state, monkeypatch, bad):
     _mint(monkeypatch, [{"token": "t", "identity": bad, "caller_agent": True}])
     assert _seat() == (None, None) and not cs.path(BASE, SLUG).exists()

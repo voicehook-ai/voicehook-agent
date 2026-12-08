@@ -46,13 +46,13 @@ def load(api_base: str, slug: str) -> str | None:
     except (OSError, ValueError):
         return None
     ident = d.get("identity") if isinstance(d, dict) else None
-    return ident if isinstance(ident, str) and IDENT_RX.match(ident) else None
+    return ident if isinstance(ident, str) and IDENT_RX.fullmatch(ident) else None
 
 
 def save(api_base: str, slug: str, identity: str) -> bool:
     """Remember the server-picked identity of this room. False (and nothing written) for an identity
     that does not look like one, or when the state directory cannot be written. Never raises."""
-    if not isinstance(identity, str) or not IDENT_RX.match(identity):
+    if not isinstance(identity, str) or not IDENT_RX.fullmatch(identity):
         return False
     p = path(api_base, slug)
     try:

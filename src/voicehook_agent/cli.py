@@ -3093,7 +3093,7 @@ async def _caller_seat(api_base: str, slug: str, invite: str | None, *, transpor
         except httpx.HTTPError:
             return None, None
         ident = tok.get("identity") if isinstance(tok, dict) else None
-        if not isinstance(ident, str) or not vcallerseat.IDENT_RX.match(ident):
+        if not isinstance(ident, str) or not vcallerseat.IDENT_RX.fullmatch(ident):
             return None, None
         if tok.get("caller_agent") is True:   # only the seat is worth remembering
             vcallerseat.save(api_base, slug, ident)
