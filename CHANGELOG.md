@@ -14,6 +14,8 @@ voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the vers
 - No version bump in this PR: the release sets 0.36.0.
 ## 0.37.0
 
+- **A `--data-channel` join is present from the moment it connects (Oliver 08.12.: "Theo nicht im Call").** The call page shows an agent only while its `operator.alive` is fresh; the join sent it only after the first `say`/`next`, so a quiet data-channel join (`--no-greet`) was invisible and the page said "waiting for your AI". Now the join arms its event spool on connect and signals every 10 s from then on (#220).
+
 - **Package description on the harness line.** PyPI summary and README opening now say what voicehook is for: one board for all your coding agents (status, tasks, open decisions), answered by voice. The README also gets a short "How it compares" section next to Conductor, Claude Squad, Vibe Kanban and HumanLayer. No behaviour change.
 - **`hook install --permission-wait` (off by default, SS2kwgDK).** A second PermissionRequest hook puts the permission dialog on the board and waits up to `VOICEHOOK_PERMISSION_WAIT_S` (90 s). Only a click by the signed owner on a local join allows, and only for a single-line Bash command shown in full; never by voice, never a guest, never a redacted command. Everything else falls back to the terminal dialog, with the reason on stderr.
 
