@@ -983,6 +983,13 @@ prefix is ignored with a one-line warning. A WebRTC join prints `owner-agent: gr
 `not granted`) from the signed token; `voicehook-agent doctor` reports `agent key: set / not set /
 rejected`.
 
+Without a key, a join with the agent invite of a `create_call` room asks the server to pick its
+identity and, if the room's one caller seat is free, becomes the **caller agent**: it prints
+`caller-agent: granted` and Delta hands it the person's requests (`caller_scope` says how much:
+`question` or `last_sentence`). Every other join without a key prints `guest`, without a reason.
+The picked identity is kept per room under `<state>/caller/` (file mode 0600) so that a restart
+gets the seat back; `--identity` or `--transport bridge` skip this.
+
 ### Responsibility roster: `roster set` (Unreleased)
 
 Delta knows in every call who in the account is in charge of what, also for agents that are not

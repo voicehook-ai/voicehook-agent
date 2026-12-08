@@ -349,6 +349,8 @@ def _run_join(monkeypatch, capsys, transport: str, env: dict | None = None,
             calls.append(("bridge-disconnect",))
 
     async def fake_mint(*a, **k):
+        if len(a) > 2 and a[2] is None:   # 0.37.0 identity request (callerseat.py): this server is older
+            raise cli.TokenMintError(422, "identity required", None)
         calls.append(("mint",))
         return {"url": "ws://127.0.0.1:9", "token": "t"}
 
