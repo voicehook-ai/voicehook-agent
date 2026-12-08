@@ -1030,6 +1030,54 @@ def phone_request(kind: str, reason: str, message: str | None) -> dict:
     return req
 
 
+AGENT_NOTIFY_PATH = "/api/agent/notify_me"
+NOTIFY_NEEDS_KEY = (f"nobody is in the call yet, and without {vagentkey.ENV} the server cannot tell whose "
+                    "call this is: set the agent key of the account (the human then gets the SMS before "
+                    "anyone joined), or tell the human the link yourself")
+
+
+async def _notify_before_join(api_base: str, slug: str, body: dict, *, post=None) -> dict:
+    """notify_me while the join is still waiting for the human: POST /api/agent/notify_me
+    {reason, message?, room} with the owner agent key. The server texts the single-use link into
+    exactly this room, only for the account that created it. The key never appears in the answer."""
+    key = vagentkey.for_base(vagentkey.get(), api_base) if api_base else None
+    if not key:
+        return {"ok": False, "type": "notify_me", "error": NOTIFY_NEEDS_KEY}
+    out_body = {k: v for k, v in body.items() if k in ("reason", "message")}
+    out_body["room"] = slug
+    url = api_base.rstrip("/") + AGENT_NOTIFY_PATH
+    headers = {"user-agent": _USER_AGENT, "x-vh-cli": _VERSION, **vagentkey.headers(key)}
+    try:
+        if post is not None:
+            status, data = await post(url, out_body, headers)
+        else:
+            async with httpx.AsyncClient(timeout=PHONE_HTTP_TIMEOUT_S["notify_me"], headers=headers) as http:
+                r = await http.post(url, json=out_body)
+                status = r.status_code
+                try:
+                    data = r.json()
+                except ValueError:
+                    data = {}
+    except httpx.HTTPError as e:
+        return {"ok": False, "type": "notify_me", "error": f"request failed ({type(e).__name__})"}
+    data = data if isinstance(data, dict) else {}
+    if status == 200:
+        out = {"ok": data.get("status") == "sms_sent", "type": "notify_me", "before_join": True, **data}
+        other = data.get("room")
+        if isinstance(other, str) and other and other != slug:
+            # a server without the room parameter created a NEW call: the SMS link leads there, not here
+            out["other_room"] = True
+            out["hint"] = ("the SMS link leads into a NEW call, not the one this join waits for: leave "
+                           "this join and join operator_invite_url from this answer")
+        return out
+    detail = data.get("detail")
+    if status == 404:   # the server answers every refusal the same way; say what to check
+        detail = (f"refused: {vagentkey.ENV} must be the agent key of the account that created this "
+                  "call (create_call with the same key), and the call must still be valid")
+    return {"ok": False, "type": "notify_me", "status": status,
+            "error": vagentkey.redact(str(detail or f"HTTP {status}")[:300], key)}
+
+
 async def _phone_post(ctl: _Control, kind: str, body: dict) -> dict:
     """POST notify_me / call_me with this join's operator credential -> the server's JSON
     ({status, why?, phone_call_id?, ...}) plus ok/type. Never the token in the answer."""
@@ -1039,6 +1087,11 @@ async def _phone_post(ctl: _Control, kind: str, body: dict) -> dict:
     else:
         bearers = [b for b in (ctl.lk_jwt, getattr(ctl.helper_pump, "token", None)) if b]
         if not ctl.api_base or not bearers:
+            if kind == "notify_me":
+                # Oliver 08.12.: the SMS is needed exactly when NOBODY is in the call yet. The join
+                # waits for the human (HTTP 409) and has no call credential; the owner agent key texts
+                # the human the link into this very room (server: POST /api/agent/notify_me with room).
+                return await _notify_before_join(ctl.api_base, ctl.slug, body)
             return {"ok": False, "type": kind, "error": "not connected to the call (yet)"}
         url = ctl.api_base.rstrip("/") + CLI_PHONE_PATH.format(kind=kind)
         status, data = 0, {}
@@ -3945,6 +3998,7 @@ async def _join(
     # Local control socket for `say` / `next` / `leave` / `status` + idle guard.
     ctl = _Control(slug, ident, say_tracker, echo, idle_timeout, no_human_timeout,
                    data_channel=data_channel)
+    ctl.api_base = api_base   # 0.37.0: known before the first token (notify-me while waiting for the human)
     if data_channel:
         _print_event(json_mode, "system", "data-channel mode: only turns addressed to this "
                      "session (name/mention or routed by Delta) and its own decisions wake it; "
@@ -4784,6 +4838,26 @@ def _run_notify_new(args) -> int:
                        "gets in through the SMS link.")
     print(json.dumps(out, ensure_ascii=False), flush=True)
     return 0 if out["ok"] else 1
+
+
+def _run_notify(args, *, client=None, new=None, has_join=None) -> int:
+    """`notify-me` without --new-call. With a running join: ask it (in the call, or while it waits
+    for the human: the SMS then goes into that room). Without any join and with the owner agent key:
+    the same as --new-call, because "nobody is in a call" is exactly when the SMS is needed
+    (Oliver 08.12.). Without a join and without a key: the usual exit 3."""
+    client = _run_client if client is None else client
+    new = _run_notify_new if new is None else new
+    has_join = (lambda: bool(vsession.live_sessions())) if has_join is None else has_join
+    try:
+        running = has_join()
+    except Exception:  # noqa: BLE001  unknown: let the client decide as before
+        running = True
+    base = (getattr(args, "base", None) or os.environ.get("VOICEHOOK_API_BASE") or "https://voicehook.ai").rstrip("/")
+    if not running and vagentkey.for_base(vagentkey.get(), base):
+        print("[info] no running join: creating a new call and texting the human the link "
+              "(same as notify-me --new-call)", file=sys.stderr, flush=True)
+        return new(args)
+    return client(args)
 
 
 def _run_bridge_session(args) -> int:
@@ -6282,8 +6356,10 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(vwatch.main(args.interval, args.tokens_per_hour, args.foreground))
         except KeyboardInterrupt:
             sys.exit(130)
+    if args.cmd == "notify-me":
+        sys.exit(_run_notify(args))
     if args.cmd in ("say", "next", "says", "leave", "rejoin", "status", "activity", "decide",
-                    "helper-credential", "vocab", "ui", "notify-me", "call-me", "board", "send-data",
+                    "helper-credential", "vocab", "ui", "call-me", "board", "send-data",
                     "transcript", *DELTA_KINDS):
         sys.exit(_run_client(args))
     if args.cmd == "show":
