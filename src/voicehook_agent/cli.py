@@ -232,6 +232,7 @@ from . import a2a as va2a
 from . import activity as vactivity
 from . import agentkey as vagentkey
 from . import boardlist as vboardlist
+from . import callerseat as vcallerseat
 from . import calltranscript as vtranscript
 from . import cards as vcards
 from . import datachan as vdata
@@ -335,7 +336,7 @@ def _operator_invite(url: str) -> str | None:
     return code
 
 
-async def _mint_token(api_base: str, slug: str, identity: str,
+async def _mint_token(api_base: str, slug: str, identity: str | None,
                       name: str | None = None, model: str | None = None,
                       op_invite: str | None = None, username: str | None = None,
                       voice: str | None = None, agent_key: str | None = None) -> dict:
@@ -352,10 +353,15 @@ async def _mint_token(api_base: str, slug: str, identity: str,
     `op_invite` is the HMAC `?invite=` value of the invite link; the server
     verifies it on this operator path (invalid -> 403 "invalid invite: ...",
     missing -> 403 "operator invite required" once enforced). Old servers
-    ignore it. It is URL-encoded by httpx and never logged."""
+    ignore it. It is URL-encoded by httpx and never logged.
+
+    `identity` None (0.37.0, callerseat.py): the server picks it and returns it in `identity`; it only
+    does that for the agent invite of a create_call room (else 422, also from an older server)."""
     url = f"{api_base}/api/token"
     agent_key = vagentkey.for_base(agent_key, api_base)
-    params = {"room": slug, "identity": identity, "invite": "1"}
+    params = {"room": slug, "invite": "1"}
+    if identity:
+        params["identity"] = identity
     if name:
         params["name"] = name
     if model:
@@ -3043,6 +3049,57 @@ async def _stdin_publisher(
 RC_RESTART = 75  # internal: _join left the call for a self-update, main() re-execs
 
 
+async def _caller_seat(api_base: str, slug: str, invite: str | None, *, transport: str,
+                       json_mode: bool, name: str | None = None, model: str | None = None,
+                       username: str | None = None, voice: str | None = None,
+                       sleep=asyncio.sleep) -> tuple[str | None, dict | None] | int:
+    """0.37.0 (callerseat.py): who are we in this room when no --identity was given?
+
+    -> (identity, token answer) after the server picked the identity (the answer is used for the first
+       connect, so the join costs one token request as before);
+    -> (identity, None) for a restart: the identity the server gave us earlier for this room;
+    -> (None, None): not applicable or not possible (agent key set, no invite, forced bridge, not a
+       create_call invite, older server, any error): the caller builds the local identity as before, and
+       the normal join reports whatever is wrong;
+    -> 6 when no human opened the call within NO_HUMAN_WAIT_MAX_S (same exit as the normal wait)."""
+    agent_key = vagentkey.for_base(vagentkey.get(), api_base)
+    # the transport the join really starts with: `auto` behind an HTTPS proxy goes straight to the bridge,
+    # and the bridge join lets the server pick the identity anyway (no extra token request here)
+    if not vcallerseat.applies(explicit_identity=False, invite=invite, agent_key=agent_key,
+                               transport=vtransport.initial_transport(transport)[0]):
+        return None, None
+    stored = vcallerseat.load(api_base, slug)
+    if stored:
+        return stored, None
+    waited: float | None = None
+    while True:
+        try:
+            tok = await _mint_token(api_base, slug, None, name=name, model=model, op_invite=invite,
+                                    username=username, voice=voice)
+        except TokenMintError as e:
+            if e.status != 409:   # 422: not such an invite / older server; 403, 410, 426: the join says it
+                return None, None
+            if waited is None:
+                waited = 0.0
+                msg = NO_HUMAN_WAIT_MSG.format(every=NO_HUMAN_RETRY_S, max=NO_HUMAN_WAIT_MAX_S)
+                _print_event(json_mode, "system", msg, topic="_meta")
+                print(f"[info] {msg}", file=sys.stderr, flush=True)
+            if waited >= NO_HUMAN_WAIT_MAX_S:
+                print(NO_HUMAN_GIVE_UP_MSG.format(max=NO_HUMAN_WAIT_MAX_S), file=sys.stderr, flush=True)
+                return 6
+            await sleep(NO_HUMAN_RETRY_S)
+            waited += NO_HUMAN_RETRY_S
+            continue
+        except httpx.HTTPError:
+            return None, None
+        ident = tok.get("identity") if isinstance(tok, dict) else None
+        if not isinstance(ident, str) or not vcallerseat.IDENT_RX.match(ident):
+            return None, None
+        if tok.get("caller_agent") is True:   # only the seat is worth remembering
+            vcallerseat.save(api_base, slug, ident)
+        return ident, tok
+
+
 class _Updater:
     """0.12.0 self-update state of one join (see selfupdate.py). `restart` + `identity`
     tell main() to re-exec after _join has cleaned up."""
@@ -3154,8 +3211,11 @@ async def _connect_and_listen(
     updater: _Updater | None = None,
     update_check: bool = False,
     share_hint: dict | None = None,
+    pre_tok: list | None = None,
 ) -> tuple[int, str | None]:
     """One connect→listen cycle. Returns (rc, disconnect_reason_name).
+    `pre_tok` (0.37.0): a one-element list with the token answer _caller_seat already fetched; it is
+    taken out and used once instead of a second token request.
     disconnect_reason_name is None for a clean stdin-driven quit; otherwise the
     LK reason that ended the cycle (used by the reconnect loop in #6)."""
     tok: dict | None = None
@@ -3170,9 +3230,11 @@ async def _connect_and_listen(
                                      agent_key=agent_key)
     else:
         try:
-            tok = await _mint_token(api_base, slug, ident, name=agent_name, model=model,
-                                    op_invite=invite, username=username, voice=voice,
-                                    agent_key=agent_key)
+            tok = pre_tok.pop() if pre_tok else None
+            if tok is None:
+                tok = await _mint_token(api_base, slug, ident, name=agent_name, model=model,
+                                        op_invite=invite, username=username, voice=voice,
+                                        agent_key=agent_key)
         except TokenMintError as e:
             if e.status == 426:  # 0.12.0: CLI below the server's cli_min
                 if updater is not None and await updater.on_outdated(e.body):
@@ -3182,6 +3244,9 @@ async def _connect_and_listen(
                 print(f"[error] call ended ({e}), not joining", file=sys.stderr, flush=True)
                 return 5, "CALL_ENDED"
             if e.status == 409:  # 0.10.2: no human in the room yet -> the caller waits + retries
+                if "identity in use" in e.detail.lower():   # 0.37.0: our earlier session is still in the room
+                    print("[info] this identity is still in the room (HTTP 409), retrying until it is gone",
+                          file=sys.stderr, flush=True)
                 return 6, "NO_HUMAN_YET"
             if e.status == 403 and "operator invite required" in e.detail.lower():
                 print(OPERATOR_INVITE_REQUIRED_ERROR, file=sys.stderr, flush=True)
@@ -3213,6 +3278,9 @@ async def _connect_and_listen(
                          "owner-agent: " + ("granted" if granted else "not granted (key unknown "
                                             "or not the key of this room's account)"),
                          topic="_meta", owner_agent=granted)
+    seat = vcallerseat.state_line(tok)   # 0.37.0: caller agent or guest (never a reason for a guest)
+    if seat is not None and not (agent_key and seat[0] == "guest"):   # with a key the owner line says it
+        _print_event(json_mode, "system", seat[0], topic="_meta", **seat[1])
     # account tag of our own join token, only when it is an owner-agent token (data events:
     # from_owner_agent); bridge / not an owner agent -> "" -> from_owner_agent always false
     own_acct = vagentkey.owner_acct_tag(tok.get("token")) if tok is not None else ""
@@ -3814,6 +3882,16 @@ async def _join(
         print(f"[error] {e}", file=sys.stderr)
         return 2
 
+    pre_tok: list = []
+    if not identity:   # 0.37.0: a create_call invite without a key -> the server picks who we are
+        seat = await _caller_seat(api_base, slug, _operator_invite(invite_url), transport=transport,
+                                  json_mode=json_mode, name=agent_name, model=model,
+                                  username=username, voice=voice)
+        if isinstance(seat, int):
+            return seat
+        identity = seat[0]
+        if seat[1] is not None:
+            pre_tok.append(seat[1])
     if not identity:
         import socket
         host = re.sub(r"[^a-z0-9]", "", socket.gethostname().lower())[:12] or "host"
@@ -3977,7 +4055,7 @@ async def _join(
                 ctl=ctl, force_persona=force_persona,
                 transport=cur_transport, invite=invite, username=username,
                 voice=voice, updater=updater, update_check=first,
-                share_hint=share_hint,
+                share_hint=share_hint, pre_tok=pre_tok,
             )
             if reason == "SELF_UPDATE":  # 0.12.0: updated, main() restarts the join
                 rc = RC_RESTART
