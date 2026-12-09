@@ -2339,6 +2339,7 @@ async def _control_handler(ctl: _Control, req: dict) -> dict:
                 "unread": ctl.events.unread(), "unread_wake": ctl.events.unread_wake(),
                 "last_consumed_s": ctl.events.last_consumed_s(),
                 "listen_idle_s": _listen_idle(ctl),
+                "read_s": _read_s(ctl),   # what operator.alive sends to the server (reading rule)
                 # 0.21.6 (waitcheck.py): own board text that waits for the human (null: none,
                 # or shown with status --waiting) and the open own decisions
                 **_waiting_view(ctl),
@@ -2375,6 +2376,16 @@ def _listen_idle(ctl: _Control) -> float | None:
     return round(max(0.0, time.monotonic() - ctl.listen_end), 1)
 
 
+def _read_s(ctl: _Control) -> float | None:
+    """Seconds since the agent last READ the call (server reading rule, lesewache.py): 0 while a
+    `next`/`listen` waits, else the younger of "last next ended" and "last spool ack".
+    None = never read yet; then the packet carries no read_s and the server stays neutral."""
+    if ctl.listening:
+        return 0.0
+    vals = [v for v in (_listen_idle(ctl), ctl.events.last_consumed_s()) if v is not None]
+    return min(vals) if vals else None
+
+
 async def _publish_alive(ctl: _Control, alive: bool) -> bool:
     """One `operator.alive` packet; best effort (never raises)."""
     room = ctl.room
@@ -2386,6 +2397,10 @@ async def _publish_alive(ctl: _Control, alive: bool) -> bool:
     payload = {"alive": alive, "ts": time.time(),
                "idle_s": 0.0 if alive and _spool_listening(ctl) else consumer_idle,
                "consumer_idle_s": consumer_idle}
+    # 0.37.x: reading rule (server lesewache.py): read_s = seconds since the agent last read.
+    # Not "idle_s": that one is 0 the whole time the spool is armed, also when nobody reads.
+    if (read := _read_s(ctl)) is not None:
+        payload["read_s"] = read
     try:
         await room.local_participant.publish_data(
             json.dumps(payload).encode("utf-8"), reliable=True, topic="operator.alive")

@@ -416,3 +416,57 @@ def test_listen_poll_default_10(capsys):
     with pytest.raises(SystemExit):
         cli.main(["listen", "--help"])
     assert "default 10)" in " ".join(capsys.readouterr().out.split())
+
+
+def test_alive_carries_read_s_and_it_grows_while_nobody_reads(monkeypatch):
+    """Leseregel Teil B: idle_s stays 0 while the spool is armed (presence), read_s counts the
+    seconds since the agent last read (next ended / spool ack). Without read_s the server can not
+    tell a working agent from a stuck one."""
+
+    class _Local:
+        def __init__(self):
+            self.sent = []
+
+        async def publish_data(self, data, reliable=True, topic=""):
+            self.sent.append((topic, json.loads(data)))
+
+    async def run():
+        ctl = cli._Control(SLUG, "claude-x", relay.SayTracker(), relay.EchoSuppressor(False), 0.0)
+        lp = _Local()
+        ctl.attach(SimpleNamespace(local_participant=lp, remote_participants={}))
+        before = cli._read_s(ctl)
+        await cli._control_handler(ctl, {"cmd": "next", "timeout": 0})   # read once, spool armed
+        ctl.listen_end = time.monotonic() - 40.0                         # 40 s ago
+        ctl.events.last_consumed = None
+        await cli._publish_alive(ctl, True)
+        st = await cli._control_handler(ctl, {"cmd": "status"})
+        return before, [p for t, p in lp.sent if t == "operator.alive"], st
+
+    before, pkts, st = asyncio.run(run())
+    assert before is None
+    assert pkts[-1]["idle_s"] == 0.0 and pkts[-1]["read_s"] >= 39.0
+    assert st["read_s"] >= 39.0
+
+
+def test_alive_without_any_read_has_no_read_s():
+    class _Local:
+        def __init__(self):
+            self.sent = []
+
+        async def publish_data(self, data, reliable=True, topic=""):
+            self.sent.append((topic, json.loads(data)))
+
+    async def run():
+        ctl = cli._Control(SLUG, "claude-x", relay.SayTracker(), relay.EchoSuppressor(False), 0.0)
+        lp = _Local()
+        ctl.attach(SimpleNamespace(local_participant=lp, remote_participants={}))
+        await cli._publish_alive(ctl, True)
+        return [p for t, p in lp.sent if t == "operator.alive"]
+
+    assert "read_s" not in asyncio.run(run())[-1]
+
+
+def test_read_s_zero_while_a_consumer_waits():
+    ctl = cli._Control(SLUG, "claude-x", relay.SayTracker(), relay.EchoSuppressor(False), 0.0)
+    ctl.listening = 1
+    assert cli._read_s(ctl) == 0.0
