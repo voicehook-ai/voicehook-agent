@@ -1048,6 +1048,31 @@ voicehook-agent wissen forget                              # delete this machine
 
 **Was der Wissens-Sync speichert.** Speicherort: Server voicehook.ai, im Konto des Inhabers, in einer eigenen Datenbank; durchsuchbar nur von Delta im eigenen Konto. Löschweg: `voicehook-agent wissen forget` löscht alle Einträge dieses Rechners bzw. Schlüssels; eine Kontolöschung räumt sie mit. Aufbewahrung: Eine Server-Frist gibt es nicht. Die Einträge bleiben bis `wissen forget` oder Kontolöschung; Status wird überschrieben, erledigte Teile werden gelöscht (Textteile eines geteilten Eintrags, die nicht mehr gebraucht werden; erledigte Aufgaben bleiben als „Erledigt“ stehen). Beim ersten automatischen Lauf je Installation meldet die CLI das einmal auf stderr und im Watcher-Log (Merker `~/.voicehook/wissen-hinweis.json`, 0600): was ins Wissen geht, Abschalten mit `VOICEHOOK_WISSEN_SYNC_MIN=0`, Löschen mit `voicehook-agent wissen forget`.
 
+### Delta searches your local chat index (Unreleased)
+
+Optional, for owners who keep a searchable index of their own agent chats on the machine. The
+owner's main agent join (`VOICEHOOK_AGENT_KEY`, WebRTC) answers Delta's question over the data
+channel: topic `delta.chatsuche` `{id, q, bereich?}` from the worker only, answer
+`delta.chatsuche_result` `{id, ok, treffer: [{bereich, zeit, head, text}]}` or `{id, ok: false, grund}`
+only to the worker.
+
+- `VOICEHOOK_CHATSUCHE_BIN=/path/to/your/search`: the program. It gets
+  `--bereich <area> -n 8 --json -- "<question>"` (argv list, no shell; the question is cut to 200
+  characters and is one argument) and prints a JSON list with `ts`, `head`, `text` (optional
+  `score`, lower = better, to merge areas). Timeout 2.5 s.
+- Areas: only the fixed list `ERLAUBTE_BEREICHE` in `chatsuche.py` (`voicehook`, `salesengine`,
+  `org`, `unzugeordnet`); `alle` (default without an area) = all of them, one run with the
+  program's own `--bereich alle`; with a shorter list one run per allowed area. Any other value
+  (e.g. `privat`) is refused with `bereich_unzulaessig` and never passed to the program.
+- It is started only if it is a regular file (symlinks resolved), owned by you and not writable
+  by group or others, checked before every run. Otherwise, or without the variable and default
+  program, the answer is `nicht_eingerichtet`; the reason goes to `~/.voicehook/chatsuche.log`
+  (counts and reason codes only, never the question, a hit or the path).
+- Back go at most 8 excerpts of at most 300 characters with time and head; no session ids, no
+  other fields, paths in the excerpts become `<pfad>`. A join without the owner's main agent
+  key answers `kein_haupt_agent` and never searches.
+- The server side (who may ask, guests, framing for Delta) is voicehook-v4 `chatsuche.py`.
+
 ### Sender role on events: `speaker_owner`, `from_owner`, `from_owner_agent` (Unreleased)
 
 Names (`speaker`, `from`) are free to choose and prove nothing. A tool that may only react to

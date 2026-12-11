@@ -235,6 +235,7 @@ from . import boardlist as vboardlist
 from . import callerseat as vcallerseat
 from . import calltranscript as vtranscript
 from . import cards as vcards
+from . import chatsuche as vchatsuche
 from . import datachan as vdata
 from . import goals as vgoals
 from . import helperaccess as vhelp
@@ -875,6 +876,20 @@ def _spawn_bg(coro) -> None:
         return
     _BG_TASKS.add(t)
     t.add_done_callback(_BG_TASKS.discard)
+
+
+async def _answer_chatsuche(room, worker: str, payload: object, owner_agent: bool | None) -> None:
+    """Unreleased: one `delta.chatsuche` request of the worker -> search the local chat index
+    (chatsuche.py: fixed area, checked program, excerpts only) -> result only to that worker."""
+    packet = await vchatsuche.answer(payload, owner_agent)
+    if packet is None:
+        return
+    try:
+        await room.local_participant.publish_data(vchatsuche.encode(packet), reliable=True,
+                                                  topic=vchatsuche.RESULT_TOPIC,
+                                                  destination_identities=[worker])
+    except Exception as e:  # noqa: BLE001  publish error: only the class, never content
+        vchatsuche.log("publish_fehler", grund=type(e).__name__)
 
 
 async def _goals_refresh(ctl: _Control, json_mode: bool = False, *, event: bool = True) -> list[dict] | None:
@@ -2599,7 +2614,8 @@ DECISION_TOPICS = ("operator.decision", "operator.helper_decision")
 # notice or the call end -> dropped, counted, shown without content.
 WORKER_ONLY_TOPICS = frozenset({
     *DECISION_TOPICS, "transcript", "call_end", "operator.revise", "operator.say_status",
-    "operator.status_request", "operator.helper_stale", "operator.helper_fresh"})
+    "operator.status_request", "operator.helper_stale", "operator.helper_fresh",
+    "delta.chatsuche"})   # chatsuche.py (unreleased)
 
 
 def _from_worker(room, pkt) -> bool:
@@ -3465,6 +3481,11 @@ async def _connect_and_listen(
                         ctl.events.put_nowait(vtell.status_event(change))
                     _print_event(json_mode, "system",
                                  f"({topic}) id={change['id']} state={change['state']}", topic=topic)
+        elif topic == vchatsuche.TOPIC:
+            # Unreleased: Delta asks the owner's local chat index (chatsuche.py); only from the
+            # worker (agent kind), answered only to it; never printed with content
+            if ctl is not None and _from_worker(room, pkt):
+                _spawn_bg(_answer_chatsuche(room, pkt.participant.identity, payload, ctl.owner_agent))
         elif topic == vgoals.STATUS_TOPIC:
             # 0.36.0: the worker's answer to an own `goal propose` (only the worker)
             if ctl is not None and getattr(pkt.participant, "kind", None) == 4:
