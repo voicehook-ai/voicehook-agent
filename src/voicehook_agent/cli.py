@@ -3326,6 +3326,9 @@ async def _connect_and_listen(
         granted = vagentkey.owner_granted(tok.get("token"))
         if ctl is not None:
             ctl.owner_agent = granted
+        if granted is True:   # 0.37.0: signed vh.owner_agent=1 -> an own call; only these feed `wissen`
+            from . import wissen as vwissen
+            vwissen.mark_own_room(slug)
         if granted is not None:
             _print_event(json_mode, "system",
                          "owner-agent: " + ("granted" if granted else "not granted (key unknown "
@@ -4749,6 +4752,91 @@ def _client_request(args) -> dict:
     return {"cmd": "status"}
 
 
+def _run_wissen(args) -> int:
+    """`wissen sync|status|forget` (0.37.0, wissen.py). Exit 0 ok, 1 server / network error,
+    2 no key. Every refusal is printed with its reason; never a text of an entry, never a key."""
+    from . import device as vdev
+    from . import wissen as vw
+
+    def out(obj: dict, lines: list[str]) -> None:
+        if getattr(args, "json", False):
+            print(json.dumps(obj, ensure_ascii=False), flush=True)
+        else:
+            for ln in lines:
+                print(ln, flush=True)
+
+    auth = vw.find_auth()
+    if args.action == "sync":
+        try:
+            rep = vw.sync(auth, send_all=args.all, dry_run=args.dry_run)
+        except vdev.DeviceError as e:
+            rep = {"ok": False, "fehler": str(e), "abgelehnt": [], "lokal_aussortiert": []}
+        lines = [f"Wissen: {rep.get('eintraege', 0)} Einträge lokal ({_kinds(rep.get('typen'))}), "
+                 f"{rep.get('geaendert', 0)} geändert, {rep.get('unveraendert', 0)} unverändert"
+                 + (" (Probelauf, nichts gesendet)" if rep.get("dry_run") else
+                    f"; gesendet {rep.get('gesendet', 0)} in {rep.get('portionen', 0)} Portion(en): "
+                    f"neu {rep.get('neu', 0)}, aktualisiert {rep.get('aktualisiert', 0)}, "
+                    f"abgelehnt {len(rep.get('abgelehnt') or [])}")
+                 + f", lokal aussortiert {len(rep.get('lokal_aussortiert') or [])}"
+                 + (f" (davon fremder Call {rep['fremder_call']})" if rep.get("fremder_call") else "")
+                 + (f", weiter abgelehnt (unverändert) {rep['weiter_abgelehnt']}" if rep.get("weiter_abgelehnt") else "")
+                 + f" ({rep.get('dauer_s', 0)} s)"]
+        for a in (rep.get("abgelehnt") or []) + (rep.get("lokal_aussortiert") or []):
+            lines.append(f"  abgelehnt: {a.get('typ') or '?'} · {a.get('thema') or '?'} ({a.get('kennung')}): {a.get('grund')}")
+        for v in rep.get("vorschau") or []:
+            lines.append(f"  würde senden: {v['typ']} · {v['thema']} ({v['zeichen']} Zeichen)")
+        if not rep.get("ok"):
+            lines.append(f"Fehler: {rep.get('fehler')}")
+        out(rep, lines)
+        if rep.get("ok"):
+            return 0
+        return 2 if auth is None else 1
+    if auth is None:
+        out({"ok": False, "error": "no_key"},
+            ["Kein Schlüssel: einmal `voicehook-agent connect` oder VOICEHOOK_AGENT_KEY setzen."])
+        return 2
+    if args.action == "forget":
+        try:
+            status, body = vw.forget(auth)
+        except vdev.DeviceError as e:
+            status, body = 0, {"error": str(e)}
+        ok = status == 200
+        out({"ok": ok, "status": status, "deleted": body.get("deleted")},
+            [f"Gelöscht: {body.get('deleted', 0)} Einträge dieses Rechners." if ok else
+             f"Fehler: {vw._err(status, body)}"])
+        return 0 if ok else 1
+    try:
+        status, body = vw.server_stats(auth)
+    except vdev.DeviceError as e:
+        status, body = 0, {"error": str(e)}
+    st = vw.load_state()
+    last = st.get("last") if isinstance(st.get("last"), dict) else {}
+    every = vw.interval_min()
+    obj = {"ok": status == 200, "status": status, "anzahl": body.get("anzahl"), "quellen": body.get("quellen"),
+           "auto_min": every, "auth": auth.kind, "letzter_lauf": last, "summen": st.get("totals"),
+           "abgelehnt": st.get("refused_reasons") or []}
+    lines = [f"Wissen auf dem Server: {body.get('anzahl', '?')} Einträge" if status == 200 else
+             f"Server: {vw._err(status, body)}"]
+    for q in body.get("quellen") or []:
+        if isinstance(q, dict):
+            lines.append(f"  Quelle {q.get('label') or q.get('quelle_key')}: {q.get('anzahl')}")
+    lines.append(f"Automatisch: {'aus' if every == 0 else f'alle {every} min'} (Schlüssel: {auth.kind})")
+    if last:
+        lines.append(f"Letzter Lauf {time.strftime('%Y-%m-%d %H:%M', time.localtime(float(last.get('at') or 0)))}: "
+                     f"{last.get('eintraege', 0)} Einträge, gesendet {last.get('gesendet', 0)}, neu {last.get('neu', 0)}, "
+                     f"aktualisiert {last.get('aktualisiert', 0)}, abgelehnt {last.get('abgelehnt', 0)}, "
+                     f"lokal aussortiert {last.get('lokal_aussortiert', 0)}"
+                     + (f", Fehler: {last.get('fehler')}" if last.get("fehler") else ""))
+    for a in st.get("refused_reasons") or []:
+        lines.append(f"  abgelehnt: {a.get('typ') or '?'} · {a.get('thema') or '?'} ({a.get('kennung')}): {a.get('grund')}")
+    out(obj, lines)
+    return 0 if status == 200 else 1
+
+
+def _kinds(typen: object) -> str:
+    return ", ".join(f"{k} {v}" for k, v in sorted((typen or {}).items())) if isinstance(typen, dict) else ""
+
+
 def _run_roster(args) -> int:
     """`roster set AREAS [--name LABEL] [--base URL]`: this agent's own roster row
     (PUT /api/account/roster/me, Bearer = owner agent key). Prints one JSON line; the key
@@ -5367,7 +5455,7 @@ def _run_relay_client(args, req: dict, rel: dict) -> int:
             res = (vrelayops.local_request(rel, frm, "status", body) if local
                    else vrelayops.remote_status(rel, frm, body))
             if res.get("ok"):
-                vwatch.mark_self(frm, board=body)  # 0.32.0: this session reports itself, the watcher skips it and merges into this board
+                vwatch.mark_self(frm, board=body, room=str(rel.get("room") or ""))  # 0.32.0: this session reports itself, the watcher skips it and merges into this board
             out = {**res, "type": "board", **({"board": body} if res.get("ok") else {}),
                    "via": "relay"}
     except vrelayops.RelayError as e:
@@ -5431,7 +5519,7 @@ def _run_waiting(args) -> int:
         res = (vrelayops.local_request(rel, frm, "status", body) if local
                else vrelayops.remote_status(rel, frm, body))
         if res.get("ok"):
-            vwatch.mark_self(frm, board=body)
+            vwatch.mark_self(frm, board=body, room=str(rel.get("room") or ""))
         return res
 
     try:
@@ -6283,7 +6371,28 @@ def main(argv: list[str] | None = None) -> None:
                        "$VOICEHOOK_SESSION_LABEL, else the label of the agent key)")
     p_ros.add_argument("--base", default=None, metavar="URL",
                        help="server base (default $VOICEHOOK_API_BASE or https://voicehook.ai)")
+    # 0.37.0 Wissen sync (card a7d2Gc6s): the owner's knowledge from the local boards / decisions
+    p_wi = sub.add_parser(
+        "wissen", help="0.37.0: fill your account's knowledge (Delta's wissen_search) from what this "
+        "machine already sent to your calls: the boards of your agent sessions (status, open and "
+        "done lines with their context) and your sessions' own questions with the human's answer. "
+        "Never transcripts, files or code. `wissen sync` sends what changed, `wissen status` shows "
+        "the count and every refusal with its reason, `wissen forget` deletes this machine's "
+        "entries. The Session Watcher syncs by itself every $VOICEHOOK_WISSEN_SYNC_MIN minutes "
+        "(default 10, 0 = off). Key: `connect` (device) or $VOICEHOOK_AGENT_KEY")
+    wi_sub = p_wi.add_subparsers(dest="action", required=True)
+    p_wis = wi_sub.add_parser("sync", help="send the changed entries now (portions of 2000)")
+    p_wis.add_argument("--all", action="store_true", default=False,
+                       help="send every entry again, also unchanged and refused ones")
+    p_wis.add_argument("--dry-run", action="store_true", default=False,
+                       help="only show what would be sent (counts, kinds, topics; no text), send nothing")
+    p_wis.add_argument("--json", action="store_true", default=False, help="the report as one JSON line")
+    p_wst = wi_sub.add_parser("status", help="entries on the server per source + the last local run")
+    p_wst.add_argument("--json", action="store_true", default=False, help="one JSON line")
+    wi_sub.add_parser("forget", help="delete every entry of this machine's key on the server")
     args = ap.parse_args(argv)
+    if args.cmd == "wissen":
+        sys.exit(_run_wissen(args))
     if args.cmd == "bridge-session":
         sys.exit(_run_bridge_session(args))
     if args.cmd == "roster":

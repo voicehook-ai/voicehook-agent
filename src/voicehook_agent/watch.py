@@ -69,6 +69,7 @@ from . import sessionnames as vnames
 from . import watchjoin as J
 from . import watchkanban as K
 from . import watchsessions as WS
+from . import wissen as vwissen
 
 ALLOWED_INTERVALS = (1, 5, 10, 15)
 DEFAULT_INTERVAL = 15
@@ -303,12 +304,12 @@ def call_key(rel: dict | None) -> str:
 # --------------------------------------------------------------------------- #
 # own board status marker (cli `status`): that session reports itself
 # --------------------------------------------------------------------------- #
-def mark_self(label: str, now: float | None = None, board: dict | None = None) -> None:
+def mark_self(label: str, now: float | None = None, board: dict | None = None, room: str = "") -> None:
     """A session posted its own board status: the watcher leaves it alone for one interval,
     and remembers the board (a relay /status REPLACES the whole board of a sender, so the
     watcher must merge into it, see merge_board). Best effort, never raises."""
     if board is not None:
-        remember_board(label, board, now, own=True)
+        remember_board(label, board, now, own=True, room=room)
     try:
         t = time.time() if now is None else now
         path = vact.state_root() / SELF_NAME
@@ -368,9 +369,11 @@ OWN_MAX = 300
 WATCHER_PREFIXES = ("inaktiv seit", "inaktiv,", "keine Meldung seit", "Die Sitzung ")
 
 
-def remember_board(label: str, body: dict, now: float | None = None, own: bool = False) -> None:
+def remember_board(label: str, body: dict, now: float | None = None, own: bool = False,
+                   room: str = "") -> None:
     """The board body last posted for `label` (by its session or by the watcher). Local file
-    0600, never sent anywhere. Best effort. own=True: the SESSION posted it; its `doing` is
+    0600. 0.37.0: `wissen sync` sends boards of OWN calls (with `room`) to the owner's knowledge
+    on the server (wissen.py); nothing else reads it off the machine. Best effort. own=True: the SESSION posted it; its `doing` is
     kept separately ("own") and survives every later watcher post (0.33.0: the inactive
     sentence quotes it)."""
     try:
@@ -379,6 +382,8 @@ def remember_board(label: str, body: dict, now: float | None = None, own: bool =
         def put(d: dict) -> None:
             old = d.get(str(label)) if isinstance(d.get(str(label)), dict) else {}
             e: dict = {"b": body, "at": t}
+            if room:   # 0.37.0: the call this board went to (wissen.py sends boards of own calls only)
+                e["room"] = str(room)
             doing = str(body.get("doing") or "").strip()
             if own and doing:
                 e["own"], e["own_at"] = doing[:OWN_MAX], t
@@ -1202,12 +1207,12 @@ class Watcher:
             body = merge_board(None, sentence, meta)   # never `state` here: it cannot be removed
             res = post_board(rel, sub, body)
             if res.get("ok"):
-                remember_board(sub, body, now)
+                remember_board(sub, body, now, room=str(rel.get("room") or ""))
             return res
         body = merge_board(base, sentence, meta, state)
         res = post_board(rel, label, body)
         if res.get("ok"):
-            remember_board(label, body, now)
+            remember_board(label, body, now, room=str(rel.get("room") or ""))
             sub = sub_label(label)
             if known_board(sub, self.clock()) is not None:   # the session reports itself now
                 post_board(rel, sub, {})
@@ -1785,7 +1790,7 @@ class Watcher:
                      "a": "Der letzte Stand, den die Sitzung selbst gemeldet hat."}]}}}
         res = post_board(rel, sub, body)
         if res.get("ok"):
-            remember_board(sub, body, now)
+            remember_board(sub, body, now, room=str(rel.get("room") or ""))
             m["post_at"] = now
         log("silent", label=label, quiet_min=int(quiet // 60), ok=bool(res.get("ok")))
 
@@ -1843,6 +1848,8 @@ class Watcher:
     def tick(self) -> str:
         """One pass. END (call over), else OK. Errors raise nothing: they count in self.fails."""
         now = self.clock()
+        if self.cred_fn is None:   # 0.37.0: the caretaker runs the Wissen sync itself
+            vwissen.maybe_sync(log=log)
         rel = self.pick(now)
         if rel is None or now >= float(rel.get("expires_at") or 0):
             log("end", why="no-call")

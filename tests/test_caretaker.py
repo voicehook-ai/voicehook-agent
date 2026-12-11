@@ -696,3 +696,24 @@ def test_watcher_alias_runs_the_caretaker_command(monkeypatch):
     except SystemExit:
         pass
     assert called == ["status"]
+
+
+def test_step_runs_wissen_sync_also_without_a_call(monkeypatch):
+    """0.37.0: the daemon is the always-on path of the Wissen sync (wissen.maybe_sync throttles)."""
+    seen = []
+    monkeypatch.setattr(C.vwissen, "maybe_sync", lambda **kw: seen.append(kw) or None)
+    net, clk = Net(), Clock()
+    c = _caretaker(net, clk)
+    net.calls = [[]]
+    c.step()
+    assert c.watcher is None and len(seen) == 1 and seen[0]["log"] is C.log
+
+
+def test_started_call_is_marked_own_for_wissen():
+    """0.37.0: a call the caretaker serves (device account + owner credential) feeds `wissen`."""
+    from voicehook_agent import wissen as WI
+    net, clk = Net(), Clock()
+    c = _caretaker(net, clk)
+    net.calls = [[_call("r1")]]
+    c.step()
+    assert c.room == "r1" and "r1" in WI.own_rooms()

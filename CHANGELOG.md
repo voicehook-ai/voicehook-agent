@@ -3,6 +3,17 @@
 voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the version notes in
 [docs/CLI.md](docs/CLI.md).
 
+## 0.37.0
+
+- **`wissen`: the owner's knowledge fills itself (Oliver 11.12.: "ja okay und dann priorisiert bauen", card a7d2Gc6s).** Delta's `wissen_search` had nothing to search: only hand imports filled an account's knowledge. Now the CLI sends what this machine already sent to the calls into the owner's own account (`POST /api/wissen/import`, server voicehook-v4 `wissen_routes.py`):
+  - entries: `status` (last board per session, overwritten), `aufgabe` (every open / done board line with its hidden context and FAQ; the line keeps its entry from open to done), `entscheidung` (the sessions' own Decision Board questions with options and the human's answer, which `board.py` now keeps next to the stored question). `thema` = `<project> · <session>`. Never transcripts, file contents, code, paths or keys; a text with a secret pattern stays local and is listed as refused.
+  - own calls only: boards (`watch-boards.json` now keeps the room) and questions go only from a call proven as the owner's own (caretaker credential for a call of the device's account, or a join with signed `vh.owner_agent=1`; ledger `wissen-own-rooms.json`). A guest in a foreign call, an unproven call or an entry without a room sends nothing: `aussortiert: fremder Call`, counted visibly.
+  - `voicehook-agent wissen sync [--dry-run] [--all] [--json]`, `wissen status [--json]`, `wissen forget` (DELETE of this key's / device's own source).
+  - automatic in the Session Watcher daemon (also without a call) and the classic watcher, at most every `VOICEHOOK_WISSEN_SYNC_MIN` minutes (default 10, `0` = off); only changed entries (hash per kennung in `~/.voicehook/wissen-sync.json`, 0600), portions of at most 2000, texts over 2000 characters split into `(Teil i/n)` parts, never cut; obsolete parts deleted.
+  - every refusal (server: too long, secret filter, kennung of another source; local: secret pattern) is counted and shown with its reason in `sync`, `status` and the log line; a refused entry is sent again only when it changed.
+  - key: device token of `connect`, else `VOICEHOOK_AGENT_KEY` (trusted host only); never printed, logged or written.
+  - **Was der Wissens-Sync speichert.** Speicherort: Server voicehook.ai, im Konto des Inhabers, in einer eigenen Datenbank; durchsuchbar nur von Delta im eigenen Konto. Löschweg: `voicehook-agent wissen forget` löscht alle Einträge dieses Rechners bzw. Schlüssels; eine Kontolöschung räumt sie mit. Aufbewahrung: Eine Server-Frist gibt es nicht. Die Einträge bleiben bis `wissen forget` oder Kontolöschung; Status wird überschrieben, erledigte Teile werden gelöscht (Textteile eines geteilten Eintrags, die nicht mehr gebraucht werden; erledigte Aufgaben bleiben als „Erledigt“ stehen). Beim ersten automatischen Lauf je Installation meldet die CLI das einmal auf stderr und im Watcher-Log (Merker `~/.voicehook/wissen-hinweis.json`, 0600): was ins Wissen geht, Abschalten mit `VOICEHOOK_WISSEN_SYNC_MIN=0`, Löschen mit `voicehook-agent wissen forget`.
+
 ## 0.36.0
 
 - **Leitsterne (goals) of the call (Oliver 10.11.: "goals ... die als leitsterne gelten ... würde agenten eine richtung geben"; server voicehook-v4 `goals.for_room`).** Up to 3 guiding stars per call: goals the owner bound to the call first, then goals he pinned for the account. Only own agents of the owner see them; a guest's agent gets nothing.

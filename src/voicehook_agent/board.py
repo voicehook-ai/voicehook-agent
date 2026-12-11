@@ -769,6 +769,22 @@ def note_ask(skey: str, rel: dict, name: str, t: float | None = None) -> None:
         pass
 
 
+def _note_answer(me: dict, ev: dict) -> None:
+    """0.37.0: keep the human's answer next to this session's own stored question (qs, local file
+    0600) so `wissen sync` can put question + answer into the owner's knowledge. Only for a
+    question this session recorded; never raises."""
+    try:
+        if not isinstance(ev, dict) or ev.get("type", "decision") != "decision":
+            return
+        qs = me.get("qs") if isinstance(me.get("qs"), dict) else {}
+        info = qs.get(str(ev.get("id") or ""))
+        if isinstance(info, dict):
+            info["answer"] = answer_value(ev, info)[:300]
+            info["answered_at"] = time.time()
+    except Exception:  # noqa: BLE001, S110
+        pass
+
+
 def mark_delivered(skey: str, evs: list[dict], frm: str = "") -> None:
     """These answers reached the session another way (asks.py): never deliver them again.
     With `frm` (0.21.4) they also close that many open questions under it."""
@@ -778,6 +794,8 @@ def mark_delivered(skey: str, evs: list[dict], frm: str = "") -> None:
             seen = [x for x in (me.get("delivered") or []) if isinstance(x, str)]
             seen += [_answer_key(e) for e in evs]
             me["delivered"] = seen[-DELIVERED_KEEP:]
+            for e in evs:
+                _note_answer(me, e)
             if frm:
                 _open_add(me, frm, -len(evs))
         _with_state(step)
@@ -896,6 +914,7 @@ def take_new(skey: str, got: list[tuple[str, dict]]) -> list[dict]:
                 new.append(ev)
                 if ev.get("type", "decision") == "decision":  # user_turn / question_check close no question
                     _open_add(me, frm, -1)
+                    _note_answer(me, ev)
         me["delivered"] = seen[-DELIVERED_KEEP:]
         return new
     return _with_state(step)
@@ -911,19 +930,10 @@ SOURCES = {"mirror-stop": ("aus deiner Antwort gespiegelt", "mirrored from your 
 QUESTIONS_KEEP = 30
 
 
-def answer_text(ev: dict, info: dict | None = None) -> str:
-    """0.21.4: a self-contained, verifiable answer (a session refused a bare "Antwort auf
-    deine Frage #1: Ja" as an unverifiable approval, 20.10.2026): number, where the question
-    came from, its text, that the human answered on the call board, the verdict / chosen
-    option / free text. `info` = what this session stored when the question went to the board
-    (record_question). German + English, text fields scrubbed and capped."""
+def answer_value(ev: dict, info: dict | None = None) -> str:
+    """The human's answer alone (Ja / Nein / Option 2 "B" / eigene Antwort "..."), scrubbed and
+    capped; part of answer_text and (0.37.0) remembered with the question for `wissen sync`."""
     info = info if isinstance(info, dict) else {}
-    if ev.get("type") == "question_check":
-        return question_check_text(ev)
-    num = ev.get("number", info.get("number"))
-    nr = f" #{num}" if isinstance(num, int) and not isinstance(num, bool) else ""
-    by = vact.scrub(str(ev.get("by") or "")).strip()[:40] or "der Mensch"
-    q = vact.scrub(str(info.get("question") or ev.get("question") or "")).strip()[:160]
     verdict = str(ev.get("verdict") or "")
     text = vact.scrub(str(ev.get("text") or "")).strip()[:300]
     free = vact.scrub(str(ev.get("answer") or "")).strip()[:300]   # server: own answer
@@ -945,6 +955,23 @@ def answer_text(ev: dict, info: dict | None = None) -> str:
         extra = free or (text if text and text != ans else "")
         if extra:
             ans += f", Freitext {_q(extra)}"
+    return ans
+
+
+def answer_text(ev: dict, info: dict | None = None) -> str:
+    """0.21.4: a self-contained, verifiable answer (a session refused a bare "Antwort auf
+    deine Frage #1: Ja" as an unverifiable approval, 20.10.2026): number, where the question
+    came from, its text, that the human answered on the call board, the verdict / chosen
+    option / free text. `info` = what this session stored when the question went to the board
+    (record_question). German + English, text fields scrubbed and capped."""
+    info = info if isinstance(info, dict) else {}
+    if ev.get("type") == "question_check":
+        return question_check_text(ev)
+    num = ev.get("number", info.get("number"))
+    nr = f" #{num}" if isinstance(num, int) and not isinstance(num, bool) else ""
+    by = vact.scrub(str(ev.get("by") or "")).strip()[:40] or "der Mensch"
+    q = vact.scrub(str(info.get("question") or ev.get("question") or "")).strip()[:160]
+    ans = answer_value(ev, info)
     qpart = f" {_q(q)}" if q else ""
     if ev.get("auto") and not info:
         # 0.22.1 (Live-Bug 21.10.): the server put a line of this session's board/feed on the
