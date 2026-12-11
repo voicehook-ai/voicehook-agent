@@ -17,6 +17,12 @@ server as a board or a decision of a call):
   FAQ the board carried;
 * board-state.json (board.record_question / _note_answer): the session's own questions on the
   Decision Board with options and, once delivered, the human's answer -> `entscheidung`.
+Own calls only: a board (watch-boards.json entry `room`, 0.37.0) or question (board-state.json
+`room`) counts only when its room is a proven OWN call (wissen-own-rooms.json, written by
+mark_own_room: caretaker credential for a call of the device's account, or a join whose signed
+token carries vh.owner_agent=1). A guest in someone else's call, an unproven room or an entry
+without a room (older CLI) is never sent: refused locally as "aussortiert: fremder Call" and
+counted visibly.
 Never sent: transcripts, file contents, code, paths, tool lines, credentials. Goals and Kanban
 cards are not sent (they live on the server already); the CLI keeps no session summaries.
 
@@ -60,6 +66,9 @@ ENV_MIN = "VOICEHOOK_WISSEN_SYNC_MIN"
 DEFAULT_MIN = 10
 STATE_NAME = "wissen-sync.json"
 LOCK_NAME = "wissen-sync.lock"
+OWN_NAME = "wissen-own-rooms.json"
+OWN_KEEP = 500
+FOREIGN = "aussortiert: fremder Call"
 
 # server limits (voicehook-v4 wissen.py); too long is refused there, so never send it
 KENNUNG_MAX = 80
@@ -279,21 +288,33 @@ def _read_json(path: Path) -> dict:
 
 
 def collect(machine: str, root: Path | None = None) -> tuple[list[dict], list[dict]]:
-    """(items to send, locally refused [{kennung, typ, thema, h, grund}]) from this machine's state."""
+    """(items to send, locally refused [{kennung, typ, thema, h, grund}]) from this machine's state.
+    Only boards and questions of an OWN call (own_rooms) are sent; everything else, also an entry
+    without a known room (older CLI), is refused locally as FOREIGN and listed."""
     root = root or vact.state_root()
-    entries = board_entries(_read_json(root / "watch-boards.json"), machine)
-    entries += question_entries(_read_json(root / "board-state.json"), machine)
+    own = own_rooms(root)
+    boards = _read_json(root / "watch-boards.json")
+    mine = {k: v for k, v in boards.items() if isinstance(v, dict) and str(v.get("room") or "") in own}
+    other = {k: v for k, v in boards.items() if k not in mine}
+    bstate = _read_json(root / "board-state.json")
+    sessions = bstate.get("sessions") if isinstance(bstate.get("sessions"), dict) else {}
+    q_mine = {k: v for k, v in sessions.items() if isinstance(v, dict) and str(v.get("room") or "") in own}
+    q_other = {k: v for k, v in sessions.items() if k not in q_mine}
+    entries = [(e, "") for e in board_entries(mine, machine) + question_entries({"sessions": q_mine}, machine)]
+    entries += [(e, FOREIGN) for e in board_entries(other, machine)
+                + question_entries({"sessions": q_other}, machine)]
     items: list[dict] = []
     refused: list[dict] = []
     seen: set[str] = set()
-    for base, typ, thema, text, herk in entries:
+    for (base, typ, thema, text, herk), why in entries:
         if base in seen:
             continue
         seen.add(base)
-        if has_secret(f"{thema} {text}"):
+        if not why and has_secret(f"{thema} {text}"):
+            why = "lokal aussortiert: Text enthält ein Muster für Geheimwerte"
+        if why:
             h = hashlib.sha256(f"{typ}\x1f{thema}\x1f{text}".encode()).hexdigest()[:24]
-            refused.append({"kennung": base, "typ": typ, "thema": fit_thema(thema), "h": h,
-                            "grund": "lokal aussortiert: Text enthält ein Muster für Geheimwerte"})
+            refused.append({"kennung": base, "typ": typ, "thema": fit_thema(thema), "h": h, "grund": why})
             continue
         items.extend(expand(base, typ, thema, text, herk))
     return items, refused
@@ -311,6 +332,31 @@ def base_of(k: str) -> str:
 
 def portions(items: list, size: int = IMPORT_MAX) -> list[list]:
     return [items[i:i + size] for i in range(0, len(items), size)]
+
+
+# --------------------------------------------------------------------------- #
+# own calls (~/.voicehook/wissen-own-rooms.json, 0600)
+# --------------------------------------------------------------------------- #
+def mark_own_room(room: object, now: float | None = None) -> None:
+    """This room is a call of the owner's OWN account, proven by a server signal: the caretaker
+    got an owner credential for a call of its device's account (/api/device/calls), or a join's
+    signed LiveKit token carries vh.owner_agent=1 (agentkey.owner_granted). Never raises."""
+    r = str(room or "").strip()
+    if not r:
+        return
+    with contextlib.suppress(Exception):
+        t = time.time() if now is None else now
+        d = _read_json(vact.state_root() / OWN_NAME)
+        d = {k: v for k, v in d.items() if isinstance(v, (int, float))}
+        d.pop(r, None)
+        d[r] = t
+        d = dict(list(d.items())[-OWN_KEEP:])
+        vact._private_dir(vact.state_root())
+        vact._write_private(vact.state_root() / OWN_NAME, json.dumps(d))
+
+
+def own_rooms(root: Path | None = None) -> set[str]:
+    return {k for k in _read_json((root or vact.state_root()) / OWN_NAME) if k}
 
 
 # --------------------------------------------------------------------------- #
@@ -446,7 +492,8 @@ def sync(auth: Auth | None, *, http=None, root: Path | None = None, send_all: bo
            "geaendert": len(todo), "unveraendert": same,
            "gesendet": 0, "neu": 0, "aktualisiert": 0, "portionen": 0, "teile_geloescht": 0,
            "abgelehnt": [], "lokal_aussortiert": [{k: v for k, v in r.items() if k != "h"} for r in local_new],
-           "weiter_abgelehnt": still_refused, "typen": _count(it["typ"] for it in items)}
+           "weiter_abgelehnt": still_refused, "typen": _count(it["typ"] for it in items),
+           "fremder_call": sum(1 for r in local_new if r["grund"] == FOREIGN)}
     if dry_run:
         rep["dry_run"] = True
         rep["vorschau"] = [{k: it[k] for k in ("kennung", "typ", "thema")} | {"zeichen": len(it["text"])}
@@ -561,6 +608,7 @@ def maybe_sync(now: float | None = None, *, log=None, env=None, http=None) -> di
                 log("wissen", ok=int(bool(rep.get("ok"))), eintraege=rep["eintraege"],
                     gesendet=rep["gesendet"], neu=rep["neu"], aktualisiert=rep["aktualisiert"],
                     abgelehnt=len(rep["abgelehnt"]), lokal=len(rep["lokal_aussortiert"]),
+                    fremd=rep["fremder_call"],
                     gruende=";".join(sorted({a["grund"] for a in rep["abgelehnt"]}))[:200],
                     fehler=str(rep.get("fehler") or "")[:120], ms=int(rep["dauer_s"] * 1000))
             return rep

@@ -3326,6 +3326,9 @@ async def _connect_and_listen(
         granted = vagentkey.owner_granted(tok.get("token"))
         if ctl is not None:
             ctl.owner_agent = granted
+        if granted is True:   # 0.37.0: signed vh.owner_agent=1 -> an own call; only these feed `wissen`
+            from . import wissen as vwissen
+            vwissen.mark_own_room(slug)
         if granted is not None:
             _print_event(json_mode, "system",
                          "owner-agent: " + ("granted" if granted else "not granted (key unknown "
@@ -4775,6 +4778,7 @@ def _run_wissen(args) -> int:
                     f"neu {rep.get('neu', 0)}, aktualisiert {rep.get('aktualisiert', 0)}, "
                     f"abgelehnt {len(rep.get('abgelehnt') or [])}")
                  + f", lokal aussortiert {len(rep.get('lokal_aussortiert') or [])}"
+                 + (f" (davon fremder Call {rep['fremder_call']})" if rep.get("fremder_call") else "")
                  + (f", weiter abgelehnt (unverändert) {rep['weiter_abgelehnt']}" if rep.get("weiter_abgelehnt") else "")
                  + f" ({rep.get('dauer_s', 0)} s)"]
         for a in (rep.get("abgelehnt") or []) + (rep.get("lokal_aussortiert") or []):
@@ -5451,7 +5455,7 @@ def _run_relay_client(args, req: dict, rel: dict) -> int:
             res = (vrelayops.local_request(rel, frm, "status", body) if local
                    else vrelayops.remote_status(rel, frm, body))
             if res.get("ok"):
-                vwatch.mark_self(frm, board=body)  # 0.32.0: this session reports itself, the watcher skips it and merges into this board
+                vwatch.mark_self(frm, board=body, room=str(rel.get("room") or ""))  # 0.32.0: this session reports itself, the watcher skips it and merges into this board
             out = {**res, "type": "board", **({"board": body} if res.get("ok") else {}),
                    "via": "relay"}
     except vrelayops.RelayError as e:
@@ -5515,7 +5519,7 @@ def _run_waiting(args) -> int:
         res = (vrelayops.local_request(rel, frm, "status", body) if local
                else vrelayops.remote_status(rel, frm, body))
         if res.get("ok"):
-            vwatch.mark_self(frm, board=body)
+            vwatch.mark_self(frm, board=body, room=str(rel.get("room") or ""))
         return res
 
     try:

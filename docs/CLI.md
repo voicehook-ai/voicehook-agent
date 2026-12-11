@@ -1016,6 +1016,13 @@ account has entries). The CLI fills it from what this machine already sent to yo
 | `aufgabe` | every `open` / `done` line of those boards | "Offen (<day>): ..." / "Erledigt (<day>): ..." + context; a line keeps its entry when it moves from open to done |
 | `entscheidung` | the sessions' own questions on the Decision Board (`board-state.json`) | question, options and, once delivered, the human's answer |
 
+**Own calls only.** A board or question counts only when its call is a proven own call of your
+account: the Session Watcher daemon got an owner credential for it (`/api/device/calls` lists
+only your calls), or your join's signed token carries `vh.owner_agent=1` (`owner-agent: granted`).
+The room is kept per call in `~/.voicehook/wissen-own-rooms.json` (0600). As a guest in someone
+else's call, in an unproven call or for an entry without a room (written by an older CLI) nothing
+is sent: it is listed as `aussortiert: fremder Call` and counted (`fremder_call`).
+
 `thema` = `<project> · <session>`. Never sent: transcripts, file contents, code, paths, tool lines,
 keys. A text with a secret pattern (the CLI's own `scrub`) stays on the machine and is listed as
 refused. Goals and Kanban cards are not sent (they are on the server already).

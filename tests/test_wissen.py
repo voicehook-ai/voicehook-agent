@@ -10,11 +10,14 @@ from voicehook_agent import board as vboard
 from voicehook_agent import cli
 from voicehook_agent import wissen as w
 
+OWN, OTHER = "own-room", "foreign-room"
+
 
 @pytest.fixture
 def root():
     r = vact.state_root()
     r.mkdir(parents=True, exist_ok=True)
+    w.mark_own_room(OWN)
     return r
 
 
@@ -22,11 +25,15 @@ def write_boards(root, boards: dict) -> None:
     (root / "watch-boards.json").write_text(json.dumps(boards), encoding="utf-8")
 
 
-def bd(doing="Baue den Wissen-Sync.", open_=(), done=(), project="voicehook", at=1765440000.0, meta=None):
+def bd(doing="Baue den Wissen-Sync.", open_=(), done=(), project="voicehook", at=1765440000.0, meta=None,
+       room=OWN):
     b = {"doing": doing, "open": list(open_), "done": list(done), "project": project}
     if meta:
         b["meta"] = meta
-    return {"b": b, "at": at}
+    e = {"b": b, "at": at}
+    if room is not None:
+        e["room"] = room
+    return e
 
 
 class FakeServer:
@@ -192,7 +199,7 @@ def test_server_error_keeps_hashes_unchanged(root):
 def test_decision_with_answer(root):
     skey = "s1"
     (root / "board-state.json").write_text(json.dumps({"sessions": {skey: {
-        "from": "Bruno", "qs": {"d1": {"question": "Deploy jetzt?", "options": ["Ja", "Später"], "number": 4,
+        "from": "Bruno", "room": OWN, "qs": {"d1": {"question": "Deploy jetzt?", "options": ["Ja", "Später"], "number": 4,
                                        "src": "decide"}}}}}), encoding="utf-8")
     vboard.take_new(skey, [("Bruno", {"type": "decision", "id": "d1", "verdict": "option", "option": 1})])
     items, _ = w.collect("m")
@@ -274,3 +281,42 @@ def test_cli_dry_run_shows_no_text(root, monkeypatch, capsys):
     assert e.value.code == 0
     out = capsys.readouterr().out
     assert "Probelauf" in out and "Ein ganz eigener Satz" not in out
+
+
+def test_foreign_call_never_sent_and_counted(root, capsys):
+    """Coordinator 11.12.: a guest in someone else's call puts nothing of that call into the own
+    knowledge: no board of a foreign or unproven room, no question / answer of a foreign owner."""
+    write_boards(root, {"Bruno": bd(doing="Eigener Stand."),
+                        "Gast": bd(doing="Stand im fremden Call.", open_=["fremde Zeile"], room=OTHER),
+                        "Alt": bd(doing="Board ohne Raum (ältere CLI).", room=None)})
+    (root / "board-state.json").write_text(json.dumps({"sessions": {
+        "s1": {"from": "Bruno", "room": OWN, "qs": {"d1": {"question": "Eigene Frage?", "answer": "Ja"}}},
+        "s2": {"from": "Bruno", "room": OTHER, "qs": {"d2": {"question": "Frage im fremden Call?",
+                                                             "answer": "Antwort des fremden Inhabers"}}}}}),
+        encoding="utf-8")
+    srv = FakeServer()
+    rep = w.sync(AUTH, http=srv)
+    sent = " ".join(it["text"] for it in srv.store.values())
+    assert "Eigener Stand" in sent and "Eigene Frage" in sent
+    for bad in ("fremden Call", "fremde Zeile", "ältere CLI", "fremden Inhabers"):
+        assert bad not in sent
+    assert rep["fremder_call"] == 4        # Gast status + 1 line, Alt status, the foreign question
+    assert {r["grund"] for r in rep["lokal_aussortiert"]} == {w.FOREIGN}
+    assert any(r["grund"] == w.FOREIGN for r in w.load_state()["refused_reasons"])
+    # counted once, still visible as "weiter abgelehnt"
+    again = w.sync(AUTH, http=srv)
+    assert again["fremder_call"] == 0 and again["weiter_abgelehnt"] == 4
+
+
+def test_own_room_only_by_server_signal(root):
+    assert OWN in w.own_rooms() and OTHER not in w.own_rooms()
+    w.mark_own_room("")
+    assert "" not in w.own_rooms()
+    assert oct(os.stat(root / w.OWN_NAME).st_mode & 0o777) == "0o600"
+
+
+def test_remember_board_keeps_the_room(root):
+    from voicehook_agent import watch as W
+    W.mark_self("Bruno", board={"doing": "x"}, room=OWN)
+    d = json.loads((root / "watch-boards.json").read_text(encoding="utf-8"))
+    assert d["Bruno"]["room"] == OWN

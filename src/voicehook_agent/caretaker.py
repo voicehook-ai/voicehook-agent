@@ -138,6 +138,9 @@ class Caretaker:
             return False
         self.lock_fd = fd
         self.room = room
+        # 0.37.0: /api/device/calls lists only the calls of this device's account and the server
+        # granted a caretaker credential (owner rights) for it: an own call, may feed `wissen`
+        vwissen.mark_own_room(room)
         self.rel = self._rel_from(room, got, now)
         self.watcher = self.watcher_factory(cred_fn=lambda t=None: self.rel, bind_fn=self.bind,
                                             clock=self.clock)
