@@ -41,6 +41,7 @@ import time
 from pathlib import Path
 
 from . import activity as vact
+from . import chatsuche_poll as vchatpoll
 from . import device as vdev
 from . import multisession as vmulti
 from . import relayops as vrelayops
@@ -91,8 +92,9 @@ def log(event: str, **kv: object) -> None:
 # --------------------------------------------------------------------------- #
 class Caretaker:
     def __init__(self, *, clock=time.time, http=vdev.http_request, watcher_factory=None,
-                 lock_fn=W.acquire_lock, wait_s: int = vdev.CALLS_WAIT_S) -> None:
+                 lock_fn=W.acquire_lock, wait_s: int = vdev.CALLS_WAIT_S, chatsuche_poll: bool = False) -> None:
         self.clock = clock
+        self.chatsuche_poll = chatsuche_poll
         self.http = http
         self.wait_s = wait_s
         self.lock_fn = lock_fn
@@ -378,6 +380,10 @@ class Caretaker:
 
     def run(self, sleep=time.sleep, should_stop=lambda: False) -> int:
         log("daemon", pid=os.getpid())
+        if self.chatsuche_poll:
+            # 0.39.0: Delta's chat searches without an agent in the call (chatsuche_poll.py); the capability is
+            # announced only while the local search program is set up, in its own thread (never delays the watcher)
+            vchatpoll.start_thread()
         try:
             while not should_stop():
                 try:
@@ -406,7 +412,7 @@ def run_daemon() -> int:
     except (ImportError, ValueError, OSError):
         pass
     try:
-        return Caretaker().run()
+        return Caretaker(chatsuche_poll=True).run()
     finally:
         os.close(fd)
 

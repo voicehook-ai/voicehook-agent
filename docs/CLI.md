@@ -1072,6 +1072,10 @@ only to the worker.
   other fields, paths in the excerpts become `<pfad>`. A join without the owner's main agent
   key answers `kein_haupt_agent` and never searches.
 - The server side (who may ask, guests, framing for Delta) is voicehook-v4 `chatsuche.py`.
+- Without an agent in the call (0.39.0): the caretaker daemon polls `POST /api/device/chatsuche/poll`
+  `{capabilities: ["chatsuche"], wait: 25}` with the device token and answers with
+  `POST /api/device/chatsuche/{id}`; it announces the capability only while the program passes the
+  checks above. Server switch: voicehook-v4 `chatsuche_allein.py`.
 
 ### Sender role on events: `speaker_owner`, `from_owner`, `from_owner_agent` (Unreleased)
 
