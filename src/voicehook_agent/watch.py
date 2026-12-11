@@ -372,7 +372,8 @@ WATCHER_PREFIXES = ("inaktiv seit", "inaktiv,", "keine Meldung seit", "Die Sitzu
 def remember_board(label: str, body: dict, now: float | None = None, own: bool = False,
                    room: str = "") -> None:
     """The board body last posted for `label` (by its session or by the watcher). Local file
-    0600, never sent anywhere. Best effort. own=True: the SESSION posted it; its `doing` is
+    0600. 0.37.0: `wissen sync` sends boards of OWN calls (with `room`) to the owner's knowledge
+    on the server (wissen.py); nothing else reads it off the machine. Best effort. own=True: the SESSION posted it; its `doing` is
     kept separately ("own") and survives every later watcher post (0.33.0: the inactive
     sentence quotes it)."""
     try:

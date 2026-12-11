@@ -233,7 +233,7 @@ def test_auto_runs_at_most_every_n_minutes(root, monkeypatch):
     logged = []
     rep = w.maybe_sync(log=lambda ev, **kv: logged.append((ev, kv)), http=srv)
     assert rep is not None and rep["gesendet"] == 1
-    assert logged and logged[0][0] == "wissen" and logged[0][1]["abgelehnt"] == 0
+    assert logged and logged[-1][0] == "wissen" and logged[-1][1]["abgelehnt"] == 0
     assert "text" not in json.dumps(logged)     # counts only
     assert w.maybe_sync(http=srv) is None        # within 10 minutes
     st = w.load_state()
@@ -320,3 +320,32 @@ def test_remember_board_keeps_the_room(root):
     W.mark_self("Bruno", board={"doing": "x"}, room=OWN)
     d = json.loads((root / "watch-boards.json").read_text(encoding="utf-8"))
     assert d["Bruno"]["room"] == OWN
+
+
+def test_first_automatic_run_announces_exactly_once(root, monkeypatch, capsys):
+    """Review Bruno: the first automatic run says once what goes where, how to stop and delete."""
+    write_boards(root, {"Bruno": bd()})
+    monkeypatch.setenv("VOICEHOOK_AGENT_KEY", "vhak_test")
+    monkeypatch.setenv("VOICEHOOK_WISSEN_SYNC_MIN", "10")
+    logged = []
+    srv = FakeServer()
+    assert w.maybe_sync(log=lambda ev, **kv: logged.append(ev), http=srv) is not None
+    first = capsys.readouterr().err
+    assert first.count("Wissens-Sync ist an") == 1
+    for must in ("eigenen Calls", "voicehook.ai", "VOICEHOOK_WISSEN_SYNC_MIN=0", "wissen forget"):
+        assert must in first
+    assert logged.count("wissen-hinweis") == 1
+    assert oct(os.stat(root / w.NOTICE_NAME).st_mode & 0o777) == "0o600"
+    later = w.load_state()["at"] + 601
+    assert w.maybe_sync(now=later, log=lambda ev, **kv: logged.append(ev), http=srv) is not None
+    assert "Wissens-Sync ist an" not in capsys.readouterr().err
+    assert logged.count("wissen-hinweis") == 1 and logged.count("wissen") == 2
+
+
+def test_no_announcement_when_off_or_without_key(root, monkeypatch, capsys):
+    monkeypatch.setenv("VOICEHOOK_WISSEN_SYNC_MIN", "0")
+    w.maybe_sync(http=FakeServer())
+    monkeypatch.setenv("VOICEHOOK_WISSEN_SYNC_MIN", "10")
+    monkeypatch.delenv("VOICEHOOK_AGENT_KEY", raising=False)
+    w.maybe_sync(http=FakeServer())
+    assert "Wissens-Sync" not in capsys.readouterr().err and not (root / w.NOTICE_NAME).exists()

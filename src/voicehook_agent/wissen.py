@@ -67,6 +67,13 @@ DEFAULT_MIN = 10
 STATE_NAME = "wissen-sync.json"
 LOCK_NAME = "wissen-sync.lock"
 OWN_NAME = "wissen-own-rooms.json"
+NOTICE_NAME = "wissen-hinweis.json"
+NOTICE = ("[voicehook] Wissens-Sync ist an: Status, Aufgaben und Entscheidungen aus deinen eigenen "
+          "Calls gehen in das Wissen deines Kontos auf voicehook.ai (nur Delta in deinem Konto "
+          "durchsucht es). Abschalten: VOICEHOOK_WISSEN_SYNC_MIN=0. Löschen: "
+          "voicehook-agent wissen forget. / Knowledge sync is on: status, tasks and decisions of "
+          "your own calls go to your account's knowledge on voicehook.ai. Off: "
+          "VOICEHOOK_WISSEN_SYNC_MIN=0. Delete: voicehook-agent wissen forget.")
 OWN_KEEP = 500
 FOREIGN = "aussortiert: fremder Call"
 
@@ -601,6 +608,7 @@ def maybe_sync(now: float | None = None, *, log=None, env=None, http=None) -> di
             if auth is None:
                 _mark_tried(now)
                 return None
+            announce_once(log)
             rep = sync(auth, http=http, clock=time.time)
             if not rep.get("ok"):
                 _mark_tried(now)
@@ -614,6 +622,29 @@ def maybe_sync(now: float | None = None, *, log=None, env=None, http=None) -> di
             return rep
     except Exception:  # noqa: BLE001  never break a watcher
         return None
+
+
+def announce_once(log=None, err=None) -> bool:
+    """Review Bruno (Art. 25 DSGVO): the FIRST automatic run per installation says once, visibly,
+    what goes where and how to turn it off / delete it: stderr (journal of the daemon, terminal of
+    a watcher) and a line in the watcher's log. Marker NOTICE_NAME (0600) in the state dir; True
+    when it was shown now. Never raises."""
+    import sys
+    path = vact.state_root() / NOTICE_NAME
+    try:
+        if path.exists():
+            return False
+        vact._private_dir(vact.state_root())
+        vact._write_private(path, json.dumps({"at": time.time()}))
+    except Exception:  # noqa: BLE001
+        return False
+    with contextlib.suppress(Exception):
+        print(NOTICE, file=err or sys.stderr, flush=True)
+    if log is not None:
+        with contextlib.suppress(Exception):
+            log("wissen-hinweis", an=1, was="status+aufgaben+entscheidungen eigener Calls",
+                aus="VOICEHOOK_WISSEN_SYNC_MIN=0", loeschen="voicehook-agent wissen forget")
+    return True
 
 
 def _mark_tried(now: float) -> None:
