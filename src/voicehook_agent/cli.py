@@ -879,7 +879,7 @@ def _spawn_bg(coro) -> None:
 
 
 async def _answer_chatsuche(room, worker: str, payload: object, owner_agent: bool | None) -> None:
-    """Unreleased: one `delta.chatsuche` request of the worker -> search the local chat index
+    """0.38.0: one `delta.chatsuche` request of the worker -> search the local chat index
     (chatsuche.py: fixed area, checked program, excerpts only) -> result only to that worker."""
     packet = await vchatsuche.answer(payload, owner_agent)
     if packet is None:
@@ -2615,7 +2615,7 @@ DECISION_TOPICS = ("operator.decision", "operator.helper_decision")
 WORKER_ONLY_TOPICS = frozenset({
     *DECISION_TOPICS, "transcript", "call_end", "operator.revise", "operator.say_status",
     "operator.status_request", "operator.helper_stale", "operator.helper_fresh",
-    "delta.chatsuche"})   # chatsuche.py (unreleased)
+    "delta.chatsuche"})   # 0.38.0 chatsuche.py
 
 
 def _from_worker(room, pkt) -> bool:
@@ -3482,7 +3482,7 @@ async def _connect_and_listen(
                     _print_event(json_mode, "system",
                                  f"({topic}) id={change['id']} state={change['state']}", topic=topic)
         elif topic == vchatsuche.TOPIC:
-            # Unreleased: Delta asks the owner's local chat index (chatsuche.py); only from the
+            # 0.38.0: Delta asks the owner's local chat index (chatsuche.py); only from the
             # worker (agent kind), answered only to it; never printed with content
             if ctl is not None and _from_worker(room, pkt):
                 _spawn_bg(_answer_chatsuche(room, pkt.participant.identity, payload, ctl.owner_agent))

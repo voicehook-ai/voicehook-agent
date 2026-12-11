@@ -3,7 +3,7 @@
 voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the version notes in
 [docs/CLI.md](docs/CLI.md).
 
-## Unreleased (chatsuche)
+## 0.38.0
 
 - **Delta searches the owner's local chat index (Oliver 11.12.: "gib dem voicehook auf jeden fall ein tool ins cli dafür").** The owner's main agent join answers the worker's `delta.chatsuche` `{id, q}` with `delta.chatsuche_result` (only to the worker): runs the optional program from `VOICEHOOK_CHATSUCHE_BIN` for the area Delta chose, only from the fixed list `ERLAUBTE_BEREICHE` (`voicehook`, `salesengine`, `org`, `unzugeordnet`, confirmed by the owner; `alle` = all of them, the default, one run with the program's `--bereich alle`; any other value such as `privat` is refused with `bereich_unzulaessig`), argv list without shell, question max 200 characters as one argument after `--`, timeout 2.5 s; back only area, time, head and excerpt (max 8 x 300 characters, paths masked). The program runs only if it is a regular file (symlink target checked), owned by the current user and not group/other-writable, checked before every run; else `nicht_eingerichtet`, reason in `~/.voicehook/chatsuche.log` without path. A join without owner-agent grant answers `kein_haupt_agent`. `delta.chatsuche` is a worker-only topic. Server part: voicehook-v4 `chatsuche.py`.
 

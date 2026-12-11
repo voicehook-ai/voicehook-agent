@@ -1,4 +1,4 @@
-"""Unreleased chatsuche.py: the join answers Delta's `delta.chatsuche` from a local chat index."""
+"""0.38.0 chatsuche.py: the join answers Delta's `delta.chatsuche` from a local chat index."""
 import asyncio
 import json
 import os

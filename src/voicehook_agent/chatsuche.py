@@ -1,4 +1,4 @@
-"""Delta searches the owner's local chat index (unreleased): the join answers `delta.chatsuche`.
+"""Delta searches the owner's local chat index (0.38.0): the join answers `delta.chatsuche`.
 
 Delta (the voicebot, server worker) cannot reach a search tool on the owner's machine. The
 owner's main agent join (VOICEHOOK_AGENT_KEY, signed vh.owner_agent=1, WebRTC) is in the room,

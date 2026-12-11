@@ -1048,7 +1048,7 @@ voicehook-agent wissen forget                              # delete this machine
 
 **Was der Wissens-Sync speichert.** Speicherort: Server voicehook.ai, im Konto des Inhabers, in einer eigenen Datenbank; durchsuchbar nur von Delta im eigenen Konto. Löschweg: `voicehook-agent wissen forget` löscht alle Einträge dieses Rechners bzw. Schlüssels; eine Kontolöschung räumt sie mit. Aufbewahrung: Eine Server-Frist gibt es nicht. Die Einträge bleiben bis `wissen forget` oder Kontolöschung; Status wird überschrieben, erledigte Teile werden gelöscht (Textteile eines geteilten Eintrags, die nicht mehr gebraucht werden; erledigte Aufgaben bleiben als „Erledigt“ stehen). Beim ersten automatischen Lauf je Installation meldet die CLI das einmal auf stderr und im Watcher-Log (Merker `~/.voicehook/wissen-hinweis.json`, 0600): was ins Wissen geht, Abschalten mit `VOICEHOOK_WISSEN_SYNC_MIN=0`, Löschen mit `voicehook-agent wissen forget`.
 
-### Delta searches your local chat index (Unreleased)
+### Delta searches your local chat index (0.38.0)
 
 Optional, for owners who keep a searchable index of their own agent chats on the machine. The
 owner's main agent join (`VOICEHOOK_AGENT_KEY`, WebRTC) answers Delta's question over the data
