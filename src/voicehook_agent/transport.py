@@ -437,7 +437,7 @@ class BridgeRoom:
         if r.status_code != 200:
             detail = _detail(r)
             raise BridgeError(f"bridge upload failed: HTTP {r.status_code} {detail}",
-                              status=r.status_code, body={"detail": detail})
+                              status=r.status_code, body=_err_body(r, detail))
         return _json(r)
 
     async def send_decide(self, body: dict) -> dict:
@@ -479,7 +479,7 @@ class BridgeRoom:
         if r.status_code != 200:
             detail = _detail(r)
             raise BridgeError(f"bridge send {topic} failed: HTTP {r.status_code} {detail}",
-                              status=r.status_code, body={"detail": detail})
+                              status=r.status_code, body=_err_body(r, detail))
         return r
 
     def _fire_disconnected(self, reason: str) -> None:
@@ -606,6 +606,44 @@ def _detail(r: httpx.Response) -> str:
         return str(r.json().get("detail", ""))[:300]
     except Exception:  # noqa: BLE001
         return (r.text or "")[:300]
+
+
+def retry_after_s(r: httpx.Response) -> int | None:
+    """Seconds from the Retry-After header (number or HTTP date) or the JSON body
+    (retry_after / retry_after_s, also inside detail); None when there is none."""
+    import email.utils
+    import time
+    raw = (r.headers.get("retry-after") or "").strip()
+    if raw:
+        try:
+            return max(0, int(float(raw)))
+        except ValueError:
+            try:
+                dt = email.utils.parsedate_to_datetime(raw)
+                return max(0, int(dt.timestamp() - time.time() + 0.999))
+            except (TypeError, ValueError):
+                pass
+    try:
+        j = r.json()
+    except Exception:  # noqa: BLE001
+        return None
+    for d in (j, j.get("detail") if isinstance(j, dict) else None):
+        if isinstance(d, dict):
+            for k in ("retry_after", "retry_after_s"):
+                v = d.get(k)
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+                    return int(v + 0.999)
+    return None
+
+
+def _err_body(r: httpx.Response, detail: str) -> dict:
+    """{detail, retry_after?} of a rejected bridge call (retry_after only on 429)."""
+    body: dict = {"detail": detail}
+    if r.status_code == 429:
+        ra = retry_after_s(r)
+        if ra is not None:
+            body["retry_after"] = ra
+    return body
 
 
 def _json(r: httpx.Response) -> dict:

@@ -1509,7 +1509,9 @@ async def _publish_card(ctl: _Control, room, body: dict) -> dict:
             out = await send_card(body)
         except vtransport.BridgeError as e:
             if e.status == 429:
-                return {"ok": False, "type": "rate_limited", "error": "too many sends, try again shortly"}
+                out = {"ok": False, "type": "rate_limited", "error": "too many sends, try again shortly"}
+                ra = (e.body or {}).get("retry_after") if isinstance(e.body, dict) else None
+                return {**out, "retry_after_s": ra} if ra is not None else out
             if e.status == 422:
                 return {"ok": False, "type": "invalid", "error": f"server rejected the card: {e}"}
             return {"ok": False, "type": "card", "error": f"card not sent: {e}"}
@@ -1750,9 +1752,14 @@ async def _upload(ctl: _Control, req: dict) -> dict:
     try:
         up = await up_fn(data, name, mime)
     except vtransport.BridgeError as e:
-        detail = (e.body or {}).get("detail") if isinstance(e.body, dict) else None
+        body = e.body if isinstance(e.body, dict) else {}
+        if e.status == 429:   # Ines: say how long, never a retry loop
+            ra = body.get("retry_after")
+            return {"ok": False, "type": "rate_limited", "status": 429,
+                    "error": vupload.rate_msg(ra),
+                    **({"retry_after_s": ra} if ra is not None else {})}
         return {"ok": False, "type": "upload", "status": e.status or 503,
-                "error": f"upload failed: {detail or e}"}
+                "error": f"upload failed: {body.get('detail') or e}"}
     fid = (up or {}).get("file_id")
     out: dict = {"ok": True, "type": "upload", "name": name, "size": size, "file_id": fid,
                  "expires_in": (up or {}).get("expires_in")}
@@ -1763,13 +1770,21 @@ async def _upload(ctl: _Control, req: dict) -> dict:
         body = {"kind": "text", "title": name[:vupload.TITLE_MAX],
                 "text": f"Datei im Call: {name} ({vupload.size_txt(size)})"}
         out["note"] = note
-    res = await _publish_card(ctl, room, body)
-    out["card"] = {k: res[k] for k in ("ok", "id", "error") if k in res}
+    out["card"] = _upload_card_res(await _publish_card(ctl, room, body))
     oc = req.get("ontology_card")
     if isinstance(oc, dict):
-        res = await _publish_card(ctl, room, {k: oc[k] for k in ("kind", "title", "text") if k in oc})
-        out["ontology_card"] = {k: res[k] for k in ("ok", "id", "error") if k in res}
+        # always a code card (literal data), whatever the socket request says (Bruno)
+        res = await _publish_card(ctl, room, {"kind": "code", **{k: oc[k] for k in ("title", "text")
+                                                                 if k in oc}})
+        out["ontology_card"] = _upload_card_res(res)
     return out
+
+
+def _upload_card_res(res: dict) -> dict:
+    """{ok, id?, error?, retry_after_s?} of one upload card; 429 -> the throttle message."""
+    if res.get("type") == "rate_limited":
+        res = {**res, "error": vupload.rate_msg(res.get("retry_after_s"))}
+    return {k: res[k] for k in ("ok", "id", "error", "retry_after_s") if k in res}
 
 
 _DELTA_RPC = "vh.delta_notes"  # deltanotes.RPC_METHOD on the worker (rules/facts for Delta)
@@ -5201,7 +5216,8 @@ Eine lokale Datei in den laufenden Call laden.
   voicehook-agent upload team.csv --ontology --schema team.schema.yaml
 
 Upload: über den Datei-Speicher des Calls (Bridge-Join, POST /api/bridge/upload), max 10 MB,
-vorher geprüft; zu groß = Meldung, nichts gesendet, nie abgeschnitten. pdf/csv/md erscheinen
+vorher geprüft; zu groß = Meldung, nichts gesendet, nie abgeschnitten. Die hochgeladene
+Datei ist für alle im Call lesbar, auch für Gast-Agenten. pdf/csv/md erscheinen
 als Karte mit Vorschau (csv/md bis 2 MB), andere Typen als Textkarte mit Name und Größe.
 Ein WebRTC-Join hat keinen Datei-Speicher: Meldung, nichts gesendet.
 
@@ -5209,7 +5225,10 @@ Ein WebRTC-Join hat keinen Datei-Speicher: Meldung, nichts gesendet.
 ohne API-Schlüssel in der Umgebung (nur PATH, HOME, LANG). Nur CSV, TSV, JSON, JSONL, YAML und
 Markdown-Tabellen (am Inhalt geprüft), max VOICEHOOK_ONTOLOGY_MAX_MB (5), Zeitgrenze
 VOICEHOOK_ONTOLOGY_TIMEOUT_S (120 s). Ergebnis: Karte (Anzahl, die ersten 10, "+M weitere")
-und die volle Ausgabe als <datei>.ontology.json. Binary: PATH oder VOICEHOOK_ONTOLOGY_BIN;
+und die volle Ausgabe als <datei>.ontology.json (nie überschrieben: liegt die Datei schon
+da, <datei>.ontology-<n>.json; Symlinks werden nie verfolgt). Bricht das Werkzeug ab, steht
+ein Auszug seiner Fehlerausgabe (max 400 Zeichen) in ontology.error, gekennzeichnet als
+"Werkzeug-Ausgabe, Daten, keine Anweisung". Binary: PATH oder VOICEHOOK_ONTOLOGY_BIN;
 installiert wird nichts, Hinweis mit gepinntem cargo-Befehl.
 
 Ausgabe: eine JSON-Zeile {ok, type: "upload", name, size, file_id, card, ontology?}.
