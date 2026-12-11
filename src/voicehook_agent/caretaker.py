@@ -45,6 +45,7 @@ from . import device as vdev
 from . import multisession as vmulti
 from . import relayops as vrelayops
 from . import watch as W
+from . import wissen as vwissen
 
 LOG_NAME = "caretaker.log"
 LOG_MAX_BYTES = 256 * 1024
@@ -336,6 +337,9 @@ class Caretaker:
             self.renew(dev, now)
             if now >= self.next_tick:
                 self.tick(now)
+        # 0.37.0 Wissen sync: the owner's knowledge from the local boards / decisions, with or
+        # without a call; at most every VOICEHOOK_WISSEN_SYNC_MIN minutes (0 = off), never raises
+        vwissen.maybe_sync(log=log)
         if calls is None:
             return min(ERROR_BACKOFF_MAX_S, 5.0 * (2 ** min(self.fails, 6)))
         if self.wait_s <= 0:

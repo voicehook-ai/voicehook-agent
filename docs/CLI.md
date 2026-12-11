@@ -1005,6 +1005,40 @@ Needs the owner agent key (`VOICEHOOK_AGENT_KEY`, above). The label is `--name`,
 one JSON line (`{"ok": true, "type": "roster", "entry": {...}}` or `{"ok": false, "error", "detail"}`).
 The account owner edits every row on the account API (`PUT /api/account/roster/{name}`).
 
+### Your knowledge fills itself: `wissen` (0.37.0)
+
+Delta searches your account's knowledge with its tool `wissen_search` (it has the tool only when the
+account has entries). The CLI fills it from what this machine already sent to your calls:
+
+| typ | from | text |
+|---|---|---|
+| `status` | the last board of each agent session (`~/.voicehook/watch-boards.json`) | "Stand <day> von <session>: <doing>" + the hidden context / FAQ of the board; one entry per session, overwritten |
+| `aufgabe` | every `open` / `done` line of those boards | "Offen (<day>): ..." / "Erledigt (<day>): ..." + context; a line keeps its entry when it moves from open to done |
+| `entscheidung` | the sessions' own questions on the Decision Board (`board-state.json`) | question, options and, once delivered, the human's answer |
+
+`thema` = `<project> · <session>`. Never sent: transcripts, file contents, code, paths, tool lines,
+keys. A text with a secret pattern (the CLI's own `scrub`) stays on the machine and is listed as
+refused. Goals and Kanban cards are not sent (they are on the server already).
+
+```
+voicehook-agent wissen sync [--dry-run] [--all] [--json]   # send what changed now
+voicehook-agent wissen status [--json]                     # count on the server, last run, every refusal
+voicehook-agent wissen forget                              # delete this machine's entries on the server
+```
+
+- **Automatic:** the Session Watcher daemon (`caretaker`, with or without a call) and the classic
+  `watch` run it at most every `VOICEHOOK_WISSEN_SYNC_MIN` minutes (default 10; `0` = off). Log
+  line `wissen ...` in `caretaker.log` / `watch.log`: counts and refusal reasons only.
+- **Only changes:** `~/.voicehook/wissen-sync.json` (0600) keeps a hash per entry; an unchanged entry
+  is not sent again, a refused one only when it changed. At most 2000 entries per request, the rest
+  in portions. A text over 2000 characters is split at sentence / word borders into parts
+  `(Teil i/n)`; parts no longer needed are deleted on the server. Nothing is cut.
+- **Refusals are never silent:** the server's reason (too long, looks like a key, kennung of
+  another source) and the local ones are counted in the output of `sync`, in `status` and in the log.
+- **Key:** the device token of `connect`, else `VOICEHOOK_AGENT_KEY` (trusted host only). Entries
+  belong to that key's source on the server (`wissen forget` deletes exactly those). Kennungen are
+  `vha.<typ>.<hash>`: deterministic per machine, session and line, so a second run updates.
+
 ### Sender role on events: `speaker_owner`, `from_owner`, `from_owner_agent` (Unreleased)
 
 Names (`speaker`, `from`) are free to choose and prove nothing. A tool that may only react to

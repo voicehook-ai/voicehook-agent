@@ -69,6 +69,7 @@ from . import sessionnames as vnames
 from . import watchjoin as J
 from . import watchkanban as K
 from . import watchsessions as WS
+from . import wissen as vwissen
 
 ALLOWED_INTERVALS = (1, 5, 10, 15)
 DEFAULT_INTERVAL = 15
@@ -1843,6 +1844,8 @@ class Watcher:
     def tick(self) -> str:
         """One pass. END (call over), else OK. Errors raise nothing: they count in self.fails."""
         now = self.clock()
+        if self.cred_fn is None:   # 0.37.0: the caretaker runs the Wissen sync itself
+            vwissen.maybe_sync(log=log)
         rel = self.pick(now)
         if rel is None or now >= float(rel.get("expires_at") or 0):
             log("end", why="no-call")
