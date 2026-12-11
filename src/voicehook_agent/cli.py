@@ -251,6 +251,7 @@ from . import spool as vspool
 from . import telldelta as vtell
 from . import transport as vtransport
 from . import ui as vui
+from . import upload as vupload
 from . import visual as vvisual
 from . import waitcheck as vwait
 from . import watch as vwatch
@@ -1024,7 +1025,7 @@ PHONE_MESSAGE_MAX = {"notify_me": 120, "call_me": 200}
 CLI_PHONE_PATH = "/api/cli/{kind}"
 PHONE_HTTP_TIMEOUT_S = {"notify_me": 20.0, "call_me": 720.0}   # server dials up to 690 s
 PHONE_SOCK_TIMEOUT_S = {"notify_me": 30.0, "call_me": 750.0, "data": 120.0,  # data: upload
-                        "card": 60.0,
+                        "card": 60.0, "upload": 150.0,  # upload: 10 MB + up to 2 cards
                         "transcript": 75.0}  # room wait 10 s + up to 60 s for the parts  # 0.23.1: image upload + wait for the call pages
 
 
@@ -1720,6 +1721,57 @@ async def _send_data(ctl: _Control, req: dict) -> dict:
             "size": size}
 
 
+UPLOAD_WEBRTC = ("upload needs a bridge join (voicehook-agent join --transport bridge): a WebRTC "
+                 "join has no file store on the server; nothing sent")
+
+
+async def _upload(ctl: _Control, req: dict) -> dict:
+    """`upload`: the file into the call's bridge file store (POST /api/bridge/upload, the same
+    way send-data sends large files), then a card on the call page (pdf/csv/md: the file card
+    via show file_id; other types: a text card with name and size) and, with --ontology, the
+    result card. Size checked before reading; never cut."""
+    path = str(req.get("path") or "")
+    try:
+        path, size = vupload.check_file(path)
+    except vupload.UploadError as e:
+        return {"ok": False, "type": "invalid", "error": str(e)}
+    name = vdata.clean_name(req.get("name") or os.path.basename(path)) or "datei"
+    mime = str(req.get("mime") or "") or vupload.guess_mime(name)
+    room = await ctl.wait_room(10.0)
+    if room is None:
+        return {"ok": False, "type": "upload", "error": "not connected to the room (yet)"}
+    up_fn = getattr(room, "upload_file", None)
+    if up_fn is None:
+        return {"ok": False, "type": "upload", "error": UPLOAD_WEBRTC}
+    try:
+        data = await asyncio.to_thread(Path(path).read_bytes)
+    except OSError as e:
+        return {"ok": False, "type": "upload", "error": f"file not readable: {type(e).__name__}"}
+    try:
+        up = await up_fn(data, name, mime)
+    except vtransport.BridgeError as e:
+        detail = (e.body or {}).get("detail") if isinstance(e.body, dict) else None
+        return {"ok": False, "type": "upload", "status": e.status or 503,
+                "error": f"upload failed: {detail or e}"}
+    fid = (up or {}).get("file_id")
+    out: dict = {"ok": True, "type": "upload", "name": name, "size": size, "file_id": fid,
+                 "expires_in": (up or {}).get("expires_in")}
+    kind, note = vupload.preview_kind(name, size)
+    if kind is not None:
+        body = {"kind": kind, "title": name[:vupload.TITLE_MAX], "file_id": fid, "name": name}
+    else:
+        body = {"kind": "text", "title": name[:vupload.TITLE_MAX],
+                "text": f"Datei im Call: {name} ({vupload.size_txt(size)})"}
+        out["note"] = note
+    res = await _publish_card(ctl, room, body)
+    out["card"] = {k: res[k] for k in ("ok", "id", "error") if k in res}
+    oc = req.get("ontology_card")
+    if isinstance(oc, dict):
+        res = await _publish_card(ctl, room, {k: oc[k] for k in ("kind", "title", "text") if k in oc})
+        out["ontology_card"] = {k: res[k] for k in ("ok", "id", "error") if k in res}
+    return out
+
+
 _DELTA_RPC = "vh.delta_notes"  # deltanotes.RPC_METHOD on the worker (rules/facts for Delta)
 DELTA_KINDS = {"delta-rule": "rule", "delta-note": "note"}
 DELTA_TEXT_MAX = 300           # deltanotes.TEXT_MAX (server: 422 over it, never cut)
@@ -2142,6 +2194,9 @@ async def _control_handler(ctl: _Control, req: dict) -> dict:
     if cmd == "data":  # 0.21.4 `voicehook-agent send-data` (datachan.py)
         ctl.watchdog.touch()
         return await _send_data(ctl, req)
+    if cmd == "upload":  # `voicehook-agent upload` (upload.py)
+        ctl.watchdog.touch()
+        return await _upload(ctl, req)
     if cmd in vgoals.CMDS:  # 0.36.0 `voicehook-agent goal list|propose` (goals.py)
         return await _goal_cmd(ctl, req)
     if cmd == vtell.CMD:  # 0.35.9 `voicehook-agent tell-delta` (telldelta.py)
@@ -5139,6 +5194,67 @@ def _run_client(args) -> int:
     return 0 if reply.get("ok") else 1
 
 
+UPLOAD_HELP = """\
+Eine lokale Datei in den laufenden Call laden.
+
+  voicehook-agent upload bericht.pdf
+  voicehook-agent upload team.csv --ontology --schema team.schema.yaml
+
+Upload: über den Datei-Speicher des Calls (Bridge-Join, POST /api/bridge/upload), max 10 MB,
+vorher geprüft; zu groß = Meldung, nichts gesendet, nie abgeschnitten. pdf/csv/md erscheinen
+als Karte mit Vorschau (csv/md bis 2 MB), andere Typen als Textkarte mit Name und Größe.
+Ein WebRTC-Join hat keinen Datei-Speicher: Meldung, nichts gesendet.
+
+--ontology (nur lokal, offline): ruft `ontology-anything extract --offline --schema ...` auf,
+ohne API-Schlüssel in der Umgebung (nur PATH, HOME, LANG). Nur CSV, TSV, JSON, JSONL, YAML und
+Markdown-Tabellen (am Inhalt geprüft), max VOICEHOOK_ONTOLOGY_MAX_MB (5), Zeitgrenze
+VOICEHOOK_ONTOLOGY_TIMEOUT_S (120 s). Ergebnis: Karte (Anzahl, die ersten 10, "+M weitere")
+und die volle Ausgabe als <datei>.ontology.json. Binary: PATH oder VOICEHOOK_ONTOLOGY_BIN;
+installiert wird nichts, Hinweis mit gepinntem cargo-Befehl.
+
+Ausgabe: eine JSON-Zeile {ok, type: "upload", name, size, file_id, card, ontology?}.
+Exit 0 = hochgeladen (Auswertungsfehler stehen in ontology.error), 1 = Upload fehlgeschlagen,
+2 = falsche Eingabe, 3 = kein Join.
+"""
+
+
+def _run_upload(args) -> int:
+    """`upload`: checks + local --ontology here (never in the join), then the join uploads."""
+    try:
+        path, _size = vupload.check_file(args.file)
+        if args.schema is not None and not args.ontology:
+            raise vupload.UploadError("--schema only with --ontology")
+    except vupload.UploadError as e:
+        print(json.dumps({"ok": False, "type": "invalid", "error": str(e)}, ensure_ascii=False),
+              flush=True)
+        return 2
+    req: dict = {"cmd": "upload", "path": path}
+    for k in ("name", "mime"):
+        if getattr(args, k, None):
+            req[k] = getattr(args, k)
+    onto = None
+    if args.ontology:
+        onto = vupload.run_ontology(path, args.schema)
+        if onto.get("ok"):
+            req["ontology_card"] = onto.pop("card")
+        else:
+            msg = onto["error"] + (f" {onto['hint']}" if onto.get("hint") else "")
+            print(f"[ontology] {msg}", file=sys.stderr, flush=True)
+    try:
+        sock = vsession.resolve_socket(args.session, wait=args.wait)
+        reply = vsession.request(sock, req, timeout=PHONE_SOCK_TIMEOUT_S["upload"])
+    except vsession.ForeignJoin as e:
+        reply, rc = _foreign_reply(e), 3
+    except (vsession.SessionError, OSError) as e:
+        reply, rc = {"ok": False, "type": "no-session", "error": str(e)}, 3
+    else:
+        rc = 0 if reply.get("ok") else 1
+    if onto is not None:
+        reply["ontology"] = onto
+    print(json.dumps(reply, ensure_ascii=False), flush=True)
+    return rc
+
+
 TELL_DELTA_HELP = """\
 Delta eine Anweisung geben, ohne selbst zu sprechen.
 
@@ -6219,6 +6335,21 @@ def main(argv: list[str] | None = None) -> None:
     p_sd.add_argument("--mime", default=None, metavar="M", help="mime type, e.g. text/csv")
     p_sd.add_argument("--id", default=None, metavar="ID", help="own message id [A-Za-z0-9._-]")
     _add_session(p_sd)
+    p_up = sub.add_parser(
+        "upload", help="a local file into the running call (bridge join: file store, max 10 MB, "
+        "size checked before sending; pdf/csv/md as a card with preview, other types as a text "
+        "card). --ontology: local, offline analysis with ontology-anything (needs --schema; "
+        "CSV, TSV, JSON, JSONL, YAML, Markdown tables only), result as a card and <file>.ontology.json",
+        description=UPLOAD_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p_up.add_argument("file", metavar="DATEI", help="the local file (no URL)")
+    p_up.add_argument("--name", default=None, metavar="N", help="file name shown in the call")
+    p_up.add_argument("--mime", default=None, metavar="M", help="mime type (default: from the name)")
+    p_up.add_argument("--ontology", action="store_true", default=False,
+                      help="analyse the file locally (offline, ontology-anything) and add the "
+                           "result card")
+    p_up.add_argument("--schema", default=None, metavar="YAML",
+                      help="ontology schema (YAML or JSON), required for --ontology")
+    _add_session(p_up)
     p_send = sub.add_parser(
         "send", help="0.24.0: hand a directed task to ANOTHER agent session of this machine "
         "(Phase 1, local only): `send --to <label> \"<Auftrag>\"`. Durable in that session's "
@@ -6492,6 +6623,8 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(130)
     if args.cmd == "notify-me":
         sys.exit(_run_notify(args))
+    if args.cmd == "upload":
+        sys.exit(_run_upload(args))
     if args.cmd in ("say", "next", "says", "leave", "rejoin", "status", "activity", "decide",
                     "helper-credential", "vocab", "ui", "call-me", "board", "send-data",
                     "transcript", *DELTA_KINDS):

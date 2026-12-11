@@ -109,6 +109,8 @@ runs, so he answers more himself: `voicehook-agent delta-rule add "Sprich den Ku
 an"`, `voicehook-agent delta-note add "Der Release ist am Freitag"`, `... list`, `... rm <id>`.
 Silent, from his next turn, max 20 rules and 30 facts of 300 characters.
 
+Files into the call: `voicehook-agent upload <datei>` (bridge join, max 10 MB, checked before sending; pdf/csv/md with preview card). `--ontology --schema <yaml>` analyses CSV/TSV/JSON/JSONL/YAML/Markdown tables locally and offline with [ontology-anything](https://github.com/gogoymh/ontology-anything) (installed by you, never by the CLI) and adds the result as a card ([docs/CLI.md](docs/CLI.md)).
+
 Right after `join` (0.21.4) the CLI lists the other Claude Code / Codex sessions running on
 this machine and suggests asking the human "Soll ich die anderen N Sessions hier einbinden,
 damit sie ihren Status in den Call bringen?"; on yes the agent runs the printed setup
