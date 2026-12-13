@@ -1,0 +1,42 @@
+{
+  "name": "voicehook-join",
+  "version": "1.4.5",
+  "description": "See which coding agent is waiting on you, and answer by voice. A harness for your coding agents: one board for status, tasks and open decisions across sessions, with a coordinator you talk to, in a browser call through the voicehook MCP server. Nothing to install, no keys.",
+  "author": {
+    "name": "Silverstar187 / voicehook.ai",
+    "url": "https://voicehook.ai"
+  },
+  "homepage": "https://voicehook.ai/docs/mcp?utm_source=codex-plugins&utm_campaign=d54-codex-plugins",
+  "repository": "https://github.com/voicehook-ai/voicehook-agent",
+  "license": "MIT",
+  "keywords": [
+    "voicehook",
+    "human-in-the-loop",
+    "approvals",
+    "multi-agent",
+    "agent-status",
+    "voice",
+    "voice-call",
+    "mcp"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "voicehook",
+    "shortDescription": "Talk with your agents.",
+    "longDescription": "voicehook opens a voice call in the browser. Codex joins through the voicehook MCP server, keeps a status board with tasks and open decisions, and keeps working while Delta, the voice in the call, answers you from that board. Yes/no or A/B questions land on a decision board with buttons, or you just say the answer. About 10 free minutes every day without signup, then prepaid credit, no subscription.",
+    "developerName": "voicehook.ai",
+    "category": "Productivity",
+    "capabilities": ["Read", "Write"],
+    "websiteURL": "https://voicehook.ai/?utm_source=codex-plugins&utm_campaign=d54-codex-plugins",
+    "privacyPolicyURL": "https://voicehook.ai/privacy",
+    "defaultPrompt": [
+      "Start a voicehook call so I can check on this session by voice.",
+      "Join my voicehook call and keep the status board up to date while you work.",
+      "Ask me on the voicehook decision board before you deploy."
+    ],
+    "brandColor": "#3FA9C2",
+    "composerIcon": "./assets/icon.svg",
+    "logo": "./assets/icon.svg"
+  }
+}
