@@ -118,7 +118,7 @@ def test_invite_stores_bound_agent_and_ask_answer_use_it(monkeypatch, capsys):
     assert rc == 0
     e = json.loads((vmulti.helpers_dir() / "Gina.json").read_text())
     assert e["agent"] == "Gina"
-    machine_tok = "cm9vbQ.MTk5OQ.c2lk.TWFjQm9vaw.R2luYQ.c2ln"   # label "MacBook", claim "Gina"
+    machine_tok = "fake.relay.token.machine-label.gina-claim"   # placeholder, 6 parts, never read
     monkeypatch.setattr(w, "find_auth", lambda env=None: None)
     monkeypatch.setattr(vmulti, "load_relay", lambda **k: {**e, "token": machine_tok})
     monkeypatch.setenv("VOICEHOOK_SESSION_LABEL", "irgendwas")
@@ -138,7 +138,7 @@ def test_invite_stores_bound_agent_and_ask_answer_use_it(monkeypatch, capsys):
     assert rc == 2 and "gebunden" in json.loads(out)["hint"] and len(seen) == n
     # older server: no `agent` in the entry: the token is never read, nothing bound
     monkeypatch.setattr(vmulti, "load_relay", lambda **k: {**{x: v for x, v in e.items() if x != "agent"},
-                                                         "token": "cm9vbQ.MTk5OQ.c2lk.R2luYQ.c2ln"})
+                                                         "token": "fake.relay.token.old-server"})
     assert vask.relay_auth().bound == ""
 
 

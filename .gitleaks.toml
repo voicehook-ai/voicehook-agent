@@ -24,3 +24,14 @@ regexes = [
   # Passwort-Fake aus den Key=Value-Scrub-Tests
   '''hunter2''',
 ]
+
+[[allowlists]]
+description = "Platzhalter-Relay-Token im ask-Test (Commit a0ca008, PR #230); im Test ersetzt durch Platzhalter, bleibt in der Historie"
+condition = "AND"
+paths = [
+  '''^tests/test_cli_gedaechtnis\.py$''',
+]
+regexTarget = "match"
+regexes = [
+  '''cm9vbQ\.MTk5OQ\.c2lk\.R2luYQ\.c2ln''',
+]
