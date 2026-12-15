@@ -4884,6 +4884,8 @@ def _run_wissen(args) -> int:
                  + (f" (davon fremder Call {rep['fremder_call']})" if rep.get("fremder_call") else "")
                  + (f", weiter abgelehnt (unverändert) {rep['weiter_abgelehnt']}" if rep.get("weiter_abgelehnt") else "")
                  + f" ({rep.get('dauer_s', 0)} s)"]
+        if rep.get("verworfen") or rep.get("weiter_verworfen"):
+            lines.append(_verworfen_line(rep))
         for a in (rep.get("abgelehnt") or []) + (rep.get("lokal_aussortiert") or []):
             lines.append(f"  abgelehnt: {a.get('typ') or '?'} · {a.get('thema') or '?'} ({a.get('kennung')}): {a.get('grund')}")
         for v in rep.get("vorschau") or []:
@@ -4929,6 +4931,8 @@ def _run_wissen(args) -> int:
                      f"{last.get('eintraege', 0)} Einträge, gesendet {last.get('gesendet', 0)}, neu {last.get('neu', 0)}, "
                      f"aktualisiert {last.get('aktualisiert', 0)}, abgelehnt {last.get('abgelehnt', 0)}, "
                      f"lokal aussortiert {last.get('lokal_aussortiert', 0)}"
+                     + (f", verworfen {last.get('verworfen')} ({_kinds(last.get('verworfen_je_art'))})"
+                        if last.get("verworfen") else "")
                      + (f", Fehler: {last.get('fehler')}" if last.get("fehler") else ""))
     for a in st.get("refused_reasons") or []:
         lines.append(f"  abgelehnt: {a.get('typ') or '?'} · {a.get('thema') or '?'} ({a.get('kennung')}): {a.get('grund')}")
@@ -4948,7 +4952,8 @@ def _run_crawl(args) -> int:
         rep = vw.sync(auth)
     except vdev.DeviceError as e:
         rep = {"ok": False, "fehler": str(e)}
-    sync = {k: rep.get(k) for k in ("ok", "eintraege", "geaendert", "gesendet", "neu", "aktualisiert", "fehler")
+    sync = {k: rep.get(k) for k in ("ok", "eintraege", "geaendert", "gesendet", "neu", "aktualisiert", "fehler",
+                                    "verworfen", "verworfen_grund", "verworfen_je_art", "weiter_verworfen")
             if rep.get(k) is not None}
     sync["abgelehnt"] = len(rep.get("abgelehnt") or []) + len(rep.get("lokal_aussortiert") or [])
     suche = None
@@ -4966,6 +4971,8 @@ def _run_crawl(args) -> int:
         print(f"Crawl: {sync.get('eintraege', 0)} Einträge lokal, gesendet {sync.get('gesendet', 0)} "
               f"(neu {sync.get('neu', 0)}, aktualisiert {sync.get('aktualisiert', 0)}, abgelehnt {sync['abgelehnt']})"
               + (f"; Fehler: {sync['fehler']}" if sync.get("fehler") else ""), flush=True)
+        if sync.get("verworfen") or sync.get("weiter_verworfen"):
+            print(_verworfen_line(sync), flush=True)
         if suche is not None and suche.get("status") == "ok":
             print(f"Suche \"{query}\": {len(suche['treffer'])} Treffer", flush=True)
             for h in suche["treffer"]:
@@ -5046,6 +5053,13 @@ def _run_answer(args) -> int:
         return 2 if e.status == 422 else 1
     _print_json({"ok": True, "type": "answer", "ask_id": args.ask_id.strip()})
     return 0
+
+
+def _verworfen_line(rep: dict) -> str:
+    """Entries the server dropped because their kind is off in the settings (server #1232), visible."""
+    return (f"  verworfen: {rep.get('verworfen', 0)} ({_kinds(rep.get('verworfen_je_art')) or '?'})"
+            + (f": {rep['verworfen_grund']}" if rep.get("verworfen_grund") else "")
+            + (f"; weiter verworfen (unverändert) {rep['weiter_verworfen']}" if rep.get("weiter_verworfen") else ""))
 
 
 def _kinds(typen: object) -> str:

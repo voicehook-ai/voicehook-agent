@@ -8,6 +8,7 @@ import pytest
 
 from voicehook_agent import askagent as vask
 from voicehook_agent import board as vboard
+from voicehook_agent import caretaker as vcare
 from voicehook_agent import cli
 from voicehook_agent import device as vdev
 from voicehook_agent import multisession as vmulti
@@ -390,3 +391,149 @@ def test_join_queues_ask_from_worker_or_server_only(monkeypatch):
         return evs
 
     assert asyncio.run(run()) == ["a1", "srv"]
+
+
+# --------------------------------------------------------------------------- #
+# server #1232: crawl request (caretaker), search answer form, dropped kinds
+# --------------------------------------------------------------------------- #
+
+
+class FakeCrawl:
+    """GET /api/wissen/crawl like #1232 wissen_zaehler.crawl_abholen: crawl true once per request."""
+
+    def __init__(self, status=200):
+        self.status, self.open, self.gets = status, False, 0
+
+    def __call__(self, method, url, body, token):
+        assert method == "GET" and url.endswith("/api/wissen/crawl") and token == "vhak_test"
+        self.gets += 1
+        if self.status != 200:
+            return self.status, {"detail": "x"}
+        was, self.open = self.open, False
+        return 200, {"ok": True, "crawl": was, "angefordert": 1765800000.0 if was else None, "quelle_key": "k"}
+
+
+def _care(monkeypatch, fake):
+    monkeypatch.setenv("VOICEHOOK_WISSEN_SYNC_MIN", "10")
+    monkeypatch.setattr(w, "find_auth", lambda env=None: w.Auth("agent-key", "https://voicehook.ai", "vhak_test"))
+    runs = []
+    monkeypatch.setattr(w, "maybe_sync", lambda **kw: runs.append(kw) or {"ok": True})
+    c = vcare.Caretaker(clock=lambda: 0.0)
+    c.wissen_http = fake
+    return c, runs
+
+
+def test_crawl_request_runs_sync_at_once_exactly_once(monkeypatch):
+    fake = FakeCrawl()
+    c, runs = _care(monkeypatch, fake)
+    assert c.poll_crawl(0.0) is False and runs == []          # nothing requested
+    fake.open = True
+    assert c.poll_crawl(1.0) is False and fake.gets == 1      # min gap: not asked again yet
+    assert c.poll_crawl(10.0) is True and runs[0]["force"] is True
+    assert c.poll_crawl(20.0) is False and len(runs) == 1     # the request is answered once
+
+
+def test_crawl_route_missing_quietly_hourly(monkeypatch):
+    fake = FakeCrawl(status=404)
+    c, runs = _care(monkeypatch, fake)
+    assert c.poll_crawl(0.0) is False
+    assert c.poll_crawl(3000.0) is False and fake.gets == 1
+    c.poll_crawl(3601.0)
+    assert fake.gets == 2 and runs == []
+
+
+def test_crawl_401_403_back_off_doubling(monkeypatch):
+    fake = FakeCrawl(status=403)
+    c, _ = _care(monkeypatch, fake)
+    c.poll_crawl(0.0)
+    assert c.crawl_next == vcare.CRAWL_BACKOFF_S
+    c.poll_crawl(vcare.CRAWL_BACKOFF_S)
+    assert c.crawl_next == vcare.CRAWL_BACKOFF_S + 2 * vcare.CRAWL_BACKOFF_S
+    fake.status = 200
+    c.poll_crawl(1000.0)
+    assert c.crawl_gap == vcare.CRAWL_BACKOFF_S
+
+
+def test_crawl_never_while_sync_off(monkeypatch):
+    fake = FakeCrawl()
+    c, _ = _care(monkeypatch, fake)
+    monkeypatch.setenv("VOICEHOOK_WISSEN_SYNC_MIN", "0")
+    fake.open = True
+    assert c.poll_crawl(0.0) is False and fake.gets == 0 and fake.open   # stays open on the server
+
+
+def test_forced_sync_skips_interval_not_off(monkeypatch):
+    monkeypatch.setenv("VOICEHOOK_WISSEN_SYNC_MIN", "10")
+    st = w.load_state()
+    st["at"] = 1e12      # just synced
+    w.save_state(st)
+    monkeypatch.setattr(w, "find_auth", lambda env=None: w.Auth("agent-key", "https://voicehook.ai", "vhak_test"))
+    monkeypatch.setattr(w, "sync", lambda auth, **kw: {"ok": True, "eintraege": 0, "gesendet": 0, "neu": 0,
+                                                        "aktualisiert": 0, "abgelehnt": [], "lokal_aussortiert": [],
+                                                        "fremder_call": 0, "dauer_s": 0.0})
+    monkeypatch.setattr(w, "announce_once", lambda log=None, err=None: False)
+    assert w.maybe_sync(now=1e12 + 5) is None
+    assert w.maybe_sync(now=1e12 + 5, force=True)["ok"]
+    monkeypatch.setenv("VOICEHOOK_WISSEN_SYNC_MIN", "0")
+    assert w.maybe_sync(now=1e12 + 5, force=True) is None
+
+
+def test_crawl_parses_the_real_search_answer(monkeypatch, capsys):
+    """Answer exactly as #1232 api_suche: _ok({"treffer": [{k: h.get(k) for k in SUCHE_FELDER}]})."""
+    real = {"ok": True, "treffer": [{"kennung": "vh-1", "typ": "aufgabe", "thema": "vh · Theo",
+                                     "text": "Crawl-Knopf gebaut.", "herkunft": "box", "guete": "hoch"}]}
+
+    class Fake(FakeWissen):
+        def __call__(self, method, url, body, token):
+            if "/api/wissen/suche?" in url:
+                self.urls.append((method, url))
+                return 200, real
+            return super().__call__(method, url, body, token)
+
+    _crawl_env(monkeypatch, Fake())
+    rc, out, _ = _run(["crawl", "Crawl-Knopf", "--json"], capsys)
+    assert rc == 0 and json.loads(out)["suche"] == {"status": "ok", "treffer": real["treffer"]}
+
+
+class FakeDropping(FakeWissen):
+    """#1232 import: kinds off in the settings are dropped visibly (verworfen, _grund, _je_art)."""
+
+    def __init__(self, off=("boards",)):
+        super().__init__()
+        self.off, self.imported = set(off), []
+
+    def __call__(self, method, url, body, token):
+        self.urls.append((method, url))
+        if url.endswith("/api/wissen/einstellungen"):
+            return 200, {"ok": True, "einstellungen": {a: a not in self.off for a in ("boards", "fragen", "transkripte")}}
+        if url.endswith("/api/wissen/import"):
+            keep, je = [], {}
+            for it in body["items"]:
+                art = w.art_of(it["typ"])
+                if art in self.off:
+                    je[art] = je.get(art, 0) + 1
+                else:
+                    keep.append(it)
+            self.imported += keep
+            n = sum(je.values())
+            return 200, {"ok": True, "neu": len(keep), "aktualisiert": 0, "abgelehnt": [], "verworfen": n,
+                         "verworfen_grund": ("in den Einstellungen aus: " + ", ".join(sorted(je))) if n else "",
+                         "verworfen_je_art": je, "quelle_key": "k"}
+        return super().__call__(method, url, body, token)
+
+
+def test_sync_and_crawl_show_dropped_and_resend_once_on(monkeypatch, capsys):
+    fake = FakeDropping()
+    _crawl_env(monkeypatch, fake)
+    rc, out, _ = _run(["wissen", "sync"], capsys)
+    assert rc == 0 and "verworfen: 1 (boards 1): in den Einstellungen aus: boards" in out
+    rc, out, _ = _run(["crawl", "--json"], capsys)
+    o = json.loads(out)["sync"]
+    assert o["verworfen"] == 0 and o["weiter_verworfen"] == 1 and o["gesendet"] == 0   # still off: not again
+    rc, out, _ = _run(["wissen", "sync", "--json"], capsys)
+    rep = json.loads(out)
+    assert rep["weiter_verworfen"] == 1 and rep["verworfen_je_art"] == {}
+    fake.off = set()                     # owner turns boards on: sent again, now imported
+    rc, out, _ = _run(["crawl", "--json"], capsys)
+    o = json.loads(out)["sync"]
+    assert o["gesendet"] == 1 and o["verworfen"] == 0 and len(fake.imported) == 1
