@@ -230,10 +230,11 @@ class FakeAsk:
         self.post_body = post_body if post_body is not None else {"ok": True, "ask_id": "a1"}
         self.seen = []
 
-    def __call__(self, method, url, body, token, timeout):
+    def __call__(self, method, url, body, token, timeout, headers=None):
         assert token == "vhak_test"
         path = url.split("voicehook.ai", 1)[1]
         self.seen.append((method, path, body))
+        self.headers = headers
         if method == "POST" and path == "/api/agent/ask":
             return self.post_status, self.post_body
         if method == "GET" and path.startswith("/api/agent/ask/a1?wait="):
@@ -252,14 +253,14 @@ def _ask_env(monkeypatch, fake):
 def test_ask_waits_until_answered(monkeypatch, capsys):
     fake = FakeAsk(polls=("pending", "pending", "answered"))
     _ask_env(monkeypatch, fake)
-    rc, out, _ = _run(["ask", "Theo", "Ist der Build grün?", "--timeout", "60"], capsys)
+    rc, out, _ = _run(["ask", "Theo", "Ist der Build grün?", "--timeout", "60", "--as", "Ravi"], capsys)
     o = json.loads(out)
     assert rc == 0 and o == {"ok": True, "type": "ask", "agent": "Theo", "ask_id": "a1", "status": "answered",
                              "text": "Build ist grün."}
     assert fake.seen[0] == ("POST", "/api/agent/ask", {"to": "Theo", "question": "Ist der Build grün?", "timeout": 60})
     assert [m for m, _, _ in fake.seen] == ["POST", "GET", "GET", "GET"]
     assert fake.seen[1][1] == "/api/agent/ask/a1?wait=25"
-    assert "vhak_test" not in out
+    assert "vhak_test" not in out and fake.headers == {"x-vh-agent": "Ravi"}
 
 
 def test_ask_expired_exit_1(monkeypatch, capsys):
@@ -273,20 +274,21 @@ def test_ask_own_timeout():
     t = [0.0]
     fake = FakeAsk(polls=())
 
-    def http(method, url, body, token, timeout):
+    def http(method, url, body, token, timeout, headers=None):
         t[0] += 10.0   # every poll costs 10 s
-        return fake(method, url, body, token, timeout)
+        return fake(method, url, body, token, timeout, headers)
 
     got = vask.ask(w.Auth("agent-key", "https://voicehook.ai", "vhak_test"), "Theo", "x", 30, http=http,
                    clock=lambda: t[0], sleep=lambda s: None)
-    assert got == {"ask_id": "a1", "status": "timeout"}
+    assert got == {"ask_id": "a1", "to": "Theo", "status": "timeout"}
 
 
 @pytest.mark.parametrize("status,body,want", [
     (403, {"detail": "guest"}, "nur Agenten desselben Kontos"),
     (404, {"detail": "Not Found"}, "Server kann ask noch nicht"),
     (405, {"detail": "Method Not Allowed"}, "Server kann ask noch nicht"),
-    (404, {"error": "unknown_agent", "detail": "no such agent"}, "nicht gefunden: unknown_agent"),
+    (404, {"ok": False, "error": "not_found", "detail": "unknown agent: no agent of your account with this name"},
+     "nicht gefunden: unknown agent"),
     (413, {"detail": "too large"}, "zu lang"),
     (429, {"detail": "slow"}, "Ratenlimit"),
 ])

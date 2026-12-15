@@ -2,11 +2,16 @@
 `voicehook-agent answer <ask_id> "<text>"` (server voicehook-v4, Ravi Teil A, 15.12.).
 
 Server contract (only agents of the same account; guests 403, limits 413 / 429):
-* POST /api/agent/ask {to, question, timeout} -> {ask_id}
-* the target gets {type: "ask", ask_id, from, question}: in /api/bridge/next, in relay/next
-  (helper sessions) and in a CLI join (data topic TOPIC, from the worker or the server)
-* POST /api/agent/ask/{ask_id}/answer {text}
-* GET  /api/agent/ask/{ask_id}?wait=25 -> {status: pending|answered|expired, text?}
+* POST /api/agent/ask {to, question, timeout 5..600} -> {ok, ask_id, to, expires_in}
+* the target gets {type: "ask", ask_id, from, question, expires_in, note}: in /api/bridge/next,
+  in relay/next (helper sessions) and in a CLI join (data topic TOPIC, sent by the server)
+* POST /api/agent/ask/{ask_id}/answer {text, from?} -> {ok, ask_id, status: "answered"}
+* GET  /api/agent/ask/{ask_id}?wait=25 -> {ok, ask_id, to, status: pending|answered|expired, text?}
+* errors {ok: false, error, detail}; every 404 of these routes carries `error` (none = no route)
+Names (checked against the server code of voicehook-v4 #1233): a key (vhak_/vhdv_) is named by
+the header x-vh-agent, else by its label; the server lets only the target answer (name of the
+caller == target), so `answer` with a key sends this session's name. A helper credential needs
+`from` = its name in the body.
 
 Key: the device token of `login` or VOICEHOOK_AGENT_KEY (wissen.find_auth, trusted host only);
 `answer` also takes the helper credential of this session. Never printed, logged or written.
@@ -23,7 +28,9 @@ TYPE = "ask"
 ASK_PATH = "/api/agent/ask"
 WAIT_S = 25
 DEFAULT_TIMEOUT_S = 120.0
-TIMEOUT_MAX_S = 3600.0
+TIMEOUT_MIN_S = 5.0          # server agent_ask.TIMEOUT_MIN_S
+TIMEOUT_MAX_S = 600.0        # server agent_ask.TIMEOUT_MAX_S (it clamps; the CLI says so up front)
+NAME_HEADER = "x-vh-agent"
 NET_RETRIES = 3
 HTTP_SLACK_S = 15.0
 ID_RX = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
@@ -31,6 +38,8 @@ NOT_YET = "Server kann ask noch nicht (Route fehlt, HTTP {status})"
 HINTS = {
     401: "Schlüssel ungültig oder getrennt: `voicehook-agent login` neu ausführen",
     403: "abgelehnt: nur Agenten desselben Kontos dürfen fragen und antworten (Gäste nie)",
+    409: "die Frage ist schon beantwortet",
+    410: "die Frage ist abgelaufen, eine Antwort kommt nicht mehr an",
     413: "zu lang für den Server: Text kürzen oder in Teilen schicken",
     429: "zu viele Fragen gerade (Ratenlimit des Servers): später erneut versuchen",
 }
@@ -54,7 +63,7 @@ def hint_for(status: int, out: dict | None) -> str:
     if status in HINTS:
         return HINTS[status]
     if status == 404:
-        return "nicht gefunden: " + (err or detail)
+        return "nicht gefunden: " + (detail or err)
     if status == 0:
         return "Server nicht erreichbar"
     if status >= 500:
@@ -62,10 +71,11 @@ def hint_for(status: int, out: dict | None) -> str:
     return f"Server antwortet {status}" + (f": {err or detail}" if err or detail else "")
 
 
-def _http(method: str, url: str, body: dict | None, token: str, timeout: float) -> tuple[int, dict]:
+def _http(method: str, url: str, body: dict | None, token: str, timeout: float,
+          headers: dict | None = None) -> tuple[int, dict]:
     from . import device as vdev
     try:
-        return vdev.http_request(method, url, body, token, timeout)
+        return vdev.http_request(method, url, body, token, timeout, headers)
     except vdev.DeviceError as e:
         raise AskError(hint_for(0, None), e.status) from None
 
@@ -77,30 +87,39 @@ def clean_id(ask_id: object) -> str:
     return s
 
 
-def ask(auth, to: str, question: str, timeout: float = DEFAULT_TIMEOUT_S, *, http=None,
+def _name_headers(name: str) -> dict:
+    n = " ".join(str(name or "").split())[:80]
+    return {NAME_HEADER: n} if n else {}
+
+
+def ask(auth, to: str, question: str, timeout: float = DEFAULT_TIMEOUT_S, *, name: str = "", http=None,
         clock=time.monotonic, sleep=time.sleep) -> dict:
-    """Ask, then long-poll until answered / expired / own timeout.
-    -> {ask_id, status: answered|expired|timeout, text?}. AskError on a refusal."""
+    """Ask, then long-poll until answered / expired / own timeout. `name`: how the target sees
+    the asker (x-vh-agent of a key). -> {ask_id, to, status: answered|expired|timeout, text?}.
+    AskError on a refusal."""
     http = http or _http
     to, question = " ".join(str(to or "").split()), str(question or "").strip()
     if not to or not question:
         raise AskError("Agent und Frage dürfen nicht leer sein", 422)
-    timeout = max(1.0, min(float(timeout), TIMEOUT_MAX_S))
+    timeout = max(TIMEOUT_MIN_S, min(float(timeout), TIMEOUT_MAX_S))
+    hdr = _name_headers(name)
     status, out = http("POST", f"{auth.base}{ASK_PATH}",
-                       {"to": to, "question": question, "timeout": int(timeout)}, auth.token(), HTTP_SLACK_S)
+                       {"to": to, "question": question, "timeout": int(timeout)}, auth.token(), HTTP_SLACK_S,
+                       hdr)
     if status != 200:
         raise AskError(hint_for(status, out), status)
     ask_id = clean_id(out.get("ask_id"))
+    target = " ".join(str(out.get("to") or to).split())[:80]
     deadline = clock() + timeout
     fails = 0
     while True:
         left = deadline - clock()
         if left <= 0:
-            return {"ask_id": ask_id, "status": "timeout"}
+            return {"ask_id": ask_id, "to": target, "status": "timeout"}
         wait = max(0, min(WAIT_S, int(left)))
         try:
             status, out = http("GET", f"{auth.base}{ASK_PATH}/{quote(ask_id, safe='')}?wait={wait}", None,
-                               auth.token(), wait + HTTP_SLACK_S)
+                               auth.token(), wait + HTTP_SLACK_S, hdr)
         except AskError:
             fails += 1
             if fails >= NET_RETRIES:
@@ -112,23 +131,33 @@ def ask(auth, to: str, question: str, timeout: float = DEFAULT_TIMEOUT_S, *, htt
             raise AskError(hint_for(status, out), status)
         st = str(out.get("status") or "")
         if st == "answered":
-            return {"ask_id": ask_id, "status": "answered", "text": str(out.get("text") or "")}
+            return {"ask_id": ask_id, "to": target, "status": "answered", "text": str(out.get("text") or "")}
         if st == "expired":
-            return {"ask_id": ask_id, "status": "expired"}
+            return {"ask_id": ask_id, "to": target, "status": "expired"}
         if wait == 0:
             sleep(min(1.0, max(0.0, left)))
 
 
-def answer(auth, ask_id: str, text: str, *, http=None) -> dict:
-    """POST the answer to one ask. -> the server's answer; AskError on a refusal."""
+def answer(auth, ask_id: str, text: str, *, name: str = "", http=None) -> dict:
+    """POST the answer to one ask as `name` (the target: x-vh-agent of a key, `from` of a helper
+    credential). -> the server's answer; AskError on a refusal."""
     http = http or _http
     ask_id, text = clean_id(ask_id), str(text or "").strip()
     if not text:
         raise AskError("Antwort darf nicht leer sein", 422)
-    status, out = http("POST", f"{auth.base}{ASK_PATH}/{quote(ask_id, safe='')}/answer", {"text": text},
-                       auth.token(), HTTP_SLACK_S)
+    body: dict = {"text": text}
+    hdr = _name_headers(name)
+    if getattr(auth, "kind", "") == "relay":
+        if not hdr:
+            raise AskError("Helfer-Zugang braucht den eigenen Namen (--as NAME)", 422)
+        body["from"], hdr = hdr[NAME_HEADER], {}
+    status, out = http("POST", f"{auth.base}{ASK_PATH}/{quote(ask_id, safe='')}/answer", body,
+                       auth.token(), HTTP_SLACK_S, hdr)
     if status != 200:
-        raise AskError(hint_for(status, out), status)
+        hint = hint_for(status, out)
+        if status == 404 and "nicht gefunden" in hint:
+            hint += f" (nur das Ziel antwortet: gesendeter Name {name!r}, sonst --as NAME)"
+        raise AskError(hint, status)
     return out if isinstance(out, dict) else {}
 
 
@@ -160,8 +189,13 @@ def event(payload: object) -> dict | None:
     if not question:
         return None
     frm = " ".join(str(payload.get("from") or "").split())[:80] or "?"
-    return {"type": TYPE, "ask_id": ask_id, "from": frm, "question": question,
-            "hint": f'antworte mit: voicehook-agent answer {ask_id} "<Antwort>"'}
+    out = {"type": TYPE, "ask_id": ask_id, "from": frm, "question": question,
+           "hint": f'antworte mit: voicehook-agent answer {ask_id} "<Antwort>"'}
+    try:
+        out["expires_in"] = max(0, int(payload["expires_in"]))
+    except (KeyError, TypeError, ValueError):
+        pass
+    return out
 
 
 def is_ask(o: object) -> bool:

@@ -5023,16 +5023,28 @@ def _run_ask(args) -> int:
                      "hint": "einmal `voicehook-agent login` oder VOICEHOOK_AGENT_KEY setzen"})
         return 2
     try:
-        got = vask.ask(auth, args.agent, args.question, args.timeout)
+        got = vask.ask(auth, args.agent, args.question, args.timeout, name=_ask_name(args))
     except vask.AskError as e:
         _print_json({"ok": False, "type": "ask", "status": e.status, "hint": e.hint})
         return 2 if e.status == 422 else 1
     ok = got["status"] == "answered"
     if not ok:
+        wait_s = int(max(vask.TIMEOUT_MIN_S, min(args.timeout, vask.TIMEOUT_MAX_S)))
         got["hint"] = ("die Frage ist abgelaufen, ohne Antwort" if got["status"] == "expired" else
-                       f"keine Antwort in {int(args.timeout)} s; die Frage bleibt beim Server, bis sie abläuft")
-    _print_json({"ok": ok, "type": "ask", "agent": " ".join(args.agent.split()), **got})
+                       f"keine Antwort in {wait_s} s; die Frage bleibt beim Server, bis sie abläuft")
+    _print_json({"ok": ok, "type": "ask", "agent": got.pop("to", "") or " ".join(args.agent.split()), **got})
     return 0 if ok else 1
+
+
+def _ask_name(args) -> str:
+    """This agent's name for ask / answer: --as, else the session's name in the call (the hook's
+    `from`: $VOICEHOOK_SESSION_LABEL > title of the session > ...)."""
+    if getattr(args, "as_name", None):
+        return " ".join(args.as_name.split())
+    try:
+        return vrelayops.session_label()
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _run_answer(args) -> int:
@@ -5047,7 +5059,7 @@ def _run_answer(args) -> int:
                      "hint": "einmal `voicehook-agent login`, VOICEHOOK_AGENT_KEY oder ein Helfer-Zugang dieser Session"})
         return 2
     try:
-        vask.answer(auth, args.ask_id, args.text)
+        vask.answer(auth, args.ask_id, args.text, name=_ask_name(args))
     except vask.AskError as e:
         _print_json({"ok": False, "type": "answer", "status": e.status, "hint": e.hint})
         return 2 if e.status == 422 else 1
@@ -6715,12 +6727,18 @@ def main(argv: list[str] | None = None) -> None:
     p_ask.add_argument("question", help="the question")
     p_ask.add_argument("--timeout", type=float, default=vask.DEFAULT_TIMEOUT_S, metavar="S",
                        help=f"seconds to wait for the answer (default {int(vask.DEFAULT_TIMEOUT_S)}, "
-                       f"max {int(vask.TIMEOUT_MAX_S)})")
+                       f"{int(vask.TIMEOUT_MIN_S)} to {int(vask.TIMEOUT_MAX_S)}, the server's limits)")
+    p_ask.add_argument("--as", dest="as_name", default=None, metavar="NAME",
+                       help="your name as the other agent sees it (default: $VOICEHOOK_SESSION_LABEL / "
+                       "the session's name)")
     p_ans = sub.add_parser(
         "answer", help="answer a question another agent asked you (`ask` event in next / relay-next / "
         "the hook): POST /api/agent/ask/{ask_id}/answer")
     p_ans.add_argument("ask_id", help="ask_id of the ask event")
     p_ans.add_argument("text", help="your answer")
+    p_ans.add_argument("--as", dest="as_name", default=None, metavar="NAME",
+                       help="your name, the one the question was asked to (default: $VOICEHOOK_SESSION_LABEL "
+                       "/ the session's name); only the target may answer")
     p_cr = sub.add_parser(
         "crawl", help="`wissen sync` now, then search your account's knowledge for QUERY and return the "
         "hits (the search needs the server route GET /api/wissen/suche; without it the answer says "

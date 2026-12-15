@@ -94,12 +94,12 @@ def api_base(env=None) -> str:
 
 
 def http_request(method: str, url: str, body: dict | None = None, token: str = "",
-                 timeout: float = HTTP_TIMEOUT_S) -> tuple[int, dict]:
+                 timeout: float = HTTP_TIMEOUT_S, headers: dict | None = None) -> tuple[int, dict]:
     """One request -> (status, json dict). Network failure: DeviceError(status 0) with the
-    exception class only."""
+    exception class only. `headers`: extra headers (e.g. x-vh-agent), never the token."""
     import urllib.error
     import urllib.request
-    headers = {"content-type": "application/json", "user-agent": "voicehook-agent"}
+    headers = {"content-type": "application/json", "user-agent": "voicehook-agent", **(headers or {})}
     if token:
         headers["authorization"] = f"Bearer {token}"
     data = json.dumps(body).encode("utf-8") if body is not None else None
