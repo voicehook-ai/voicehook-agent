@@ -231,6 +231,7 @@ from . import __version__, relay
 from . import a2a as va2a
 from . import activity as vactivity
 from . import agentkey as vagentkey
+from . import askagent as vask
 from . import boardlist as vboardlist
 from . import callerseat as vcallerseat
 from . import calltranscript as vtranscript
@@ -3576,6 +3577,17 @@ async def _connect_and_listen(
                     ctl.events.put_nowait(ev)
                 _print_event(json_mode, "system", ev["summary"], topic=topic,
                              **{k: ev[k] for k in ("from", "kind", "id", "name", "size") if k in ev})
+        elif topic == vask.TOPIC:
+            # another agent asks us and waits (askagent.py): only from the worker or the server
+            # itself (no participant: a server-API packet, nobody in the room can send one);
+            # a `next` event that wakes `listen`, printed without the question
+            if pkt.participant is None or _from_worker(room, pkt):
+                ev = vask.event(payload)
+                if ev is not None:
+                    if ctl is not None:
+                        ctl.events.put_nowait(ev)
+                    _print_event(json_mode, "system", f"({topic}) ask_id={ev['ask_id']} from={ev['from']}",
+                                 topic=topic, ask_id=ev["ask_id"], **{"from": ev["from"]})
         elif topic == vtranscript.TOPIC:
             # the call's transcript (a requested one or Delta's send_transcript); the lines
             # never go to stdout or a log here, only counts
@@ -4989,6 +5001,50 @@ def _run_invite(args) -> int:
     print(json.dumps({"ok": True, "type": "invite", **got,
                       "hint": f"start the session with VOICEHOOK_SESSION_LABEL={got['agent']}"},
                      ensure_ascii=False), flush=True)
+    return 0
+
+
+def _run_ask(args) -> int:
+    """`ask <agent> "<frage>" [--timeout S]`: ask another agent of the account and wait for its
+    answer (askagent.py). One JSON line. Exit 0 answered, 1 expired / timeout / refused / server
+    error (fixed hint per status), 2 no key or bad input. Never a key, the question is not logged."""
+    from . import wissen as vw
+
+    auth = vw.find_auth()
+    if auth is None:
+        _print_json({"ok": False, "type": "ask", "error": "no_key",
+                     "hint": "einmal `voicehook-agent login` oder VOICEHOOK_AGENT_KEY setzen"})
+        return 2
+    try:
+        got = vask.ask(auth, args.agent, args.question, args.timeout)
+    except vask.AskError as e:
+        _print_json({"ok": False, "type": "ask", "status": e.status, "hint": e.hint})
+        return 2 if e.status == 422 else 1
+    ok = got["status"] == "answered"
+    if not ok:
+        got["hint"] = ("die Frage ist abgelaufen, ohne Antwort" if got["status"] == "expired" else
+                       f"keine Antwort in {int(args.timeout)} s; die Frage bleibt beim Server, bis sie abläuft")
+    _print_json({"ok": ok, "type": "ask", "agent": " ".join(args.agent.split()), **got})
+    return 0 if ok else 1
+
+
+def _run_answer(args) -> int:
+    """`answer <ask_id> "<text>"`: answer an `ask` event (askagent.py). Key: `login` /
+    VOICEHOOK_AGENT_KEY, else the helper credential of this session. Exit 0 ok, 1 refused /
+    server error, 2 no key or bad input."""
+    from . import wissen as vw
+
+    auth = vw.find_auth() or vask.relay_auth()
+    if auth is None:
+        _print_json({"ok": False, "type": "answer", "error": "no_key",
+                     "hint": "einmal `voicehook-agent login`, VOICEHOOK_AGENT_KEY oder ein Helfer-Zugang dieser Session"})
+        return 2
+    try:
+        vask.answer(auth, args.ask_id, args.text)
+    except vask.AskError as e:
+        _print_json({"ok": False, "type": "answer", "status": e.status, "hint": e.hint})
+        return 2 if e.status == 422 else 1
+    _print_json({"ok": True, "type": "answer", "ask_id": args.ask_id.strip()})
     return 0
 
 
@@ -6637,6 +6693,20 @@ def main(argv: list[str] | None = None) -> None:
     p_wst = wi_sub.add_parser("status", help="entries on the server per source + the last local run")
     p_wst.add_argument("--json", action="store_true", default=False, help="one JSON line")
     wi_sub.add_parser("forget", help="delete every entry of this machine's key on the server")
+    p_ask = sub.add_parser(
+        "ask", help="ask another agent of your account and WAIT for its answer (POST /api/agent/ask, "
+        "then long-poll until answered, expired or --timeout). One JSON line with the answer text. "
+        "Key: `login` (device) or $VOICEHOOK_AGENT_KEY")
+    p_ask.add_argument("agent", help="name of the agent, as in the responsibility list / its session label")
+    p_ask.add_argument("question", help="the question")
+    p_ask.add_argument("--timeout", type=float, default=vask.DEFAULT_TIMEOUT_S, metavar="S",
+                       help=f"seconds to wait for the answer (default {int(vask.DEFAULT_TIMEOUT_S)}, "
+                       f"max {int(vask.TIMEOUT_MAX_S)})")
+    p_ans = sub.add_parser(
+        "answer", help="answer a question another agent asked you (`ask` event in next / relay-next / "
+        "the hook): POST /api/agent/ask/{ask_id}/answer")
+    p_ans.add_argument("ask_id", help="ask_id of the ask event")
+    p_ans.add_argument("text", help="your answer")
     p_cr = sub.add_parser(
         "crawl", help="`wissen sync` now, then search your account's knowledge for QUERY and return the "
         "hits (the search needs the server route GET /api/wissen/suche; without it the answer says "
@@ -6649,6 +6719,10 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(_run_wissen(args))
     if args.cmd == "crawl":
         sys.exit(_run_crawl(args))
+    if args.cmd == "ask":
+        sys.exit(_run_ask(args))
+    if args.cmd == "answer":
+        sys.exit(_run_answer(args))
     if args.cmd == "invite":
         sys.exit(_run_invite(args))
     if args.cmd == "logout":

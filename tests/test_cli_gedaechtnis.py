@@ -1,4 +1,4 @@
-"""Gedächtnis-Befehle (Plan 15.12., Teil C): login/logout, invite, crawl."""
+"""Gedächtnis-Befehle (Plan 15.12., Teil C): login/logout, invite, crawl, ask/answer."""
 from __future__ import annotations
 
 import json
@@ -6,9 +6,13 @@ import os
 
 import pytest
 
+from voicehook_agent import askagent as vask
+from voicehook_agent import board as vboard
 from voicehook_agent import cli
 from voicehook_agent import device as vdev
 from voicehook_agent import multisession as vmulti
+from voicehook_agent import relayops as vrelayops
+from voicehook_agent import spool as vspool
 from voicehook_agent import wissen as w
 
 DEV_TOKEN = "vhdv_" + "t" * 3 + "-gedaechtnis"   # zerlegt, kein echter Schlüssel (gitleaks)
@@ -210,3 +214,179 @@ def test_crawl_without_key_exit_2(monkeypatch, capsys):
     rc, out, _ = _run(["crawl", "x", "--json"], capsys)
     o = json.loads(out)
     assert rc == 2 and o["ok"] is False and "suche" in o and o["suche"] is None
+
+
+# --------------------------------------------------------------------------- #
+# ask / answer (server contract Ravi 15.12.)
+# --------------------------------------------------------------------------- #
+
+
+class FakeAsk:
+    """POST /api/agent/ask, GET ...?wait=, POST .../answer like the server contract."""
+
+    def __init__(self, polls=("pending", "answered"), post_status=200, post_body=None, answer_status=200):
+        self.polls, self.post_status, self.answer_status = list(polls), post_status, answer_status
+        self.post_body = post_body if post_body is not None else {"ok": True, "ask_id": "a1"}
+        self.seen = []
+
+    def __call__(self, method, url, body, token, timeout):
+        assert token == "vhak_test"
+        path = url.split("voicehook.ai", 1)[1]
+        self.seen.append((method, path, body))
+        if method == "POST" and path == "/api/agent/ask":
+            return self.post_status, self.post_body
+        if method == "GET" and path.startswith("/api/agent/ask/a1?wait="):
+            st = self.polls.pop(0) if self.polls else "pending"
+            return 200, {"status": st, **({"text": "Build ist grün."} if st == "answered" else {})}
+        if method == "POST" and path == "/api/agent/ask/a1/answer":
+            return self.answer_status, ({"ok": True} if self.answer_status == 200 else {"detail": "x"})
+        return 404, {"detail": "Not Found"}
+
+
+def _ask_env(monkeypatch, fake):
+    monkeypatch.setattr(w, "find_auth", lambda env=None: w.Auth("agent-key", "https://voicehook.ai", "vhak_test"))
+    monkeypatch.setattr(vask, "_http", fake)
+
+
+def test_ask_waits_until_answered(monkeypatch, capsys):
+    fake = FakeAsk(polls=("pending", "pending", "answered"))
+    _ask_env(monkeypatch, fake)
+    rc, out, _ = _run(["ask", "Theo", "Ist der Build grün?", "--timeout", "60"], capsys)
+    o = json.loads(out)
+    assert rc == 0 and o == {"ok": True, "type": "ask", "agent": "Theo", "ask_id": "a1", "status": "answered",
+                             "text": "Build ist grün."}
+    assert fake.seen[0] == ("POST", "/api/agent/ask", {"to": "Theo", "question": "Ist der Build grün?", "timeout": 60})
+    assert [m for m, _, _ in fake.seen] == ["POST", "GET", "GET", "GET"]
+    assert fake.seen[1][1] == "/api/agent/ask/a1?wait=25"
+    assert "vhak_test" not in out
+
+
+def test_ask_expired_exit_1(monkeypatch, capsys):
+    _ask_env(monkeypatch, FakeAsk(polls=("expired",)))
+    rc, out, _ = _run(["ask", "Theo", "x"], capsys)
+    o = json.loads(out)
+    assert rc == 1 and o["status"] == "expired" and o["ok"] is False and "abgelaufen" in o["hint"]
+
+
+def test_ask_own_timeout():
+    t = [0.0]
+    fake = FakeAsk(polls=())
+
+    def http(method, url, body, token, timeout):
+        t[0] += 10.0   # every poll costs 10 s
+        return fake(method, url, body, token, timeout)
+
+    got = vask.ask(w.Auth("agent-key", "https://voicehook.ai", "vhak_test"), "Theo", "x", 30, http=http,
+                   clock=lambda: t[0], sleep=lambda s: None)
+    assert got == {"ask_id": "a1", "status": "timeout"}
+
+
+@pytest.mark.parametrize("status,body,want", [
+    (403, {"detail": "guest"}, "nur Agenten desselben Kontos"),
+    (404, {"detail": "Not Found"}, "Server kann ask noch nicht"),
+    (405, {"detail": "Method Not Allowed"}, "Server kann ask noch nicht"),
+    (404, {"error": "unknown_agent", "detail": "no such agent"}, "nicht gefunden: unknown_agent"),
+    (413, {"detail": "too large"}, "zu lang"),
+    (429, {"detail": "slow"}, "Ratenlimit"),
+])
+def test_ask_refusals_fixed_hint(monkeypatch, capsys, status, body, want):
+    _ask_env(monkeypatch, FakeAsk(post_status=status, post_body=body))
+    rc, out, _ = _run(["ask", "Theo", "x"], capsys)
+    o = json.loads(out)
+    assert rc == 1 and o["ok"] is False and o["status"] == status and want in o["hint"]
+
+
+def test_ask_without_key_and_empty_question(monkeypatch, capsys):
+    monkeypatch.setattr(w, "find_auth", lambda env=None: None)
+    rc, out, _ = _run(["ask", "Theo", "x"], capsys)
+    assert rc == 2 and json.loads(out)["error"] == "no_key"
+    _ask_env(monkeypatch, FakeAsk())
+    rc, out, _ = _run(["ask", "Theo", "   "], capsys)
+    assert rc == 2
+
+
+def test_answer_posts_text(monkeypatch, capsys):
+    fake = FakeAsk()
+    _ask_env(monkeypatch, fake)
+    rc, out, _ = _run(["answer", "a1", "Ja, grün."], capsys)
+    assert rc == 0 and json.loads(out) == {"ok": True, "type": "answer", "ask_id": "a1"}
+    assert fake.seen[-1] == ("POST", "/api/agent/ask/a1/answer", {"text": "Ja, grün."})
+    _ask_env(monkeypatch, FakeAsk(answer_status=403))
+    rc, out, _ = _run(["answer", "a1", "Ja"], capsys)
+    assert rc == 1 and "desselben Kontos" in json.loads(out)["hint"]
+    rc, out, _ = _run(["answer", "../x", "Ja"], capsys)
+    assert rc == 2
+
+
+def test_answer_falls_back_to_helper_credential(monkeypatch):
+    monkeypatch.setattr(w, "find_auth", lambda env=None: None)
+    monkeypatch.setattr(vmulti, "load_relay", lambda **k: {"url": "https://voicehook.ai/api/bridge/activity/relay",
+                                                         "token": RELAY_TOKEN})
+    a = vask.relay_auth()
+    assert a.kind == "relay" and a.base == "https://voicehook.ai" and a.token() == RELAY_TOKEN
+    assert RELAY_TOKEN not in repr(a)
+
+
+# the target side: an ask event is shown, never swallowed
+ASK_EV = {"type": "ask", "ask_id": "a1", "from": "Ravi", "question": "Ist der Build grün?"}
+
+
+def test_ask_event_is_a_wake_type_and_relay_keeps_it():
+    assert "ask" in vspool.WAKE_TYPES
+    assert vrelayops._wanted(ASK_EV)
+    v = vrelayops.view(ASK_EV)
+    assert v["ask_id"] == "a1" and "voicehook-agent answer a1" in v["hint"]
+    assert vask.event({"type": "ask", "ask_id": "../x", "question": "q"}) is None
+
+
+def test_relay_next_prints_ask_from_inbox(monkeypatch, capsys):
+    """A remote relay/next round that waited for a decision stashes the ask in the inbox; the next
+    plain relay-next brings it (before: _wanted dropped it, it stayed there forever)."""
+    w.vact._private_dir(w.vact.state_root())
+    vrelayops.append_jsonl(vrelayops.inbox_path("Theo"), ASK_EV)
+    got = vrelayops.take_jsonl(vrelayops.inbox_path("Theo"), vrelayops._wanted)
+    assert got and got[0]["ask_id"] == "a1"
+
+
+def test_hook_delivers_ask_with_answer_line():
+    assert vboard._deliverable(ASK_EV)
+    txt = vboard.answer_texts("s", [ASK_EV])[0]
+    assert "Ist der Build grün?" in txt and "voicehook-agent answer a1" in txt and "Ravi" in txt
+    assert vboard._answer_key(ASK_EV) != vboard._answer_key({**ASK_EV, "ask_id": "a2"})
+
+
+def test_join_queues_ask_from_worker_or_server_only(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from test_session import _call, _FakeRoom, _join
+
+    monkeypatch.setenv("VOICEHOOK_AGENT_HOME", str(vmulti.helpers_dir().parent / "agent-home"))
+    monkeypatch.setattr(cli.rtc, "Room", _FakeRoom)
+
+    async def _mint(*a, **k):
+        return {"url": "wss://fake", "token": "t"}
+
+    monkeypatch.setattr(cli, "_mint_token", _mint)
+    import io
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    _FakeRoom.instances, _FakeRoom.peers = [], {}
+
+    async def run():
+        join = asyncio.create_task(_join(idle_timeout=0))
+        await _call({"cmd": "next", "timeout": 0.1})   # arms the queue (like every agent's first next)
+        room = _FakeRoom.instances[0]
+        room.emit("operator.ask", {**ASK_EV, "ask_id": "forged"}, sender="guest", kind=0)
+        room.emit("operator.ask", ASK_EV)   # the worker
+        room.handlers["data_received"](SimpleNamespace(
+            topic="operator.ask", data=json.dumps({**ASK_EV, "ask_id": "srv"}).encode(), participant=None))
+        evs = []
+        for _ in range(3):
+            r = await _call({"cmd": "next", "timeout": 0.5})
+            if r.get("type") == "ask":
+                evs.append(r["ask_id"])
+        await _call({"cmd": "leave"})
+        await asyncio.wait_for(join, 5)
+        return evs
+
+    assert asyncio.run(run()) == ["a1", "srv"]

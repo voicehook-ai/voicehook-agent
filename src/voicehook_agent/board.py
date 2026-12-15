@@ -881,11 +881,13 @@ def _deliverable(o: dict) -> bool:
     """A decision answer, (0.22.0) a request of the human to this helper (user_turn), or
     (0.22.1) the server's question_check about this helper's own board/feed line."""
     from . import relayops
-    return relayops._is_decision(o) or relayops._is_user_turn(o) or relayops._is_question_check(o)
+    return (relayops._is_decision(o) or relayops._is_user_turn(o) or relayops._is_question_check(o)
+            or relayops._is_ask(o))   # another agent waits for an answer (askagent.py)
 
 
 def _answer_key(ev: dict) -> str:
-    keys = ("type", "text", "ts") if ev.get("type") == "user_turn" else ("id", "verdict", "option", "text")
+    keys = ("type", "text", "ts") if ev.get("type") == "user_turn" else \
+        ("type", "ask_id") if ev.get("type") == "ask" else ("id", "verdict", "option", "text")
     return vmulti._h("|".join(str(ev.get(k) or "") for k in keys), "vh-answer")
 
 
@@ -1086,8 +1088,9 @@ def user_turn_text(ev: dict) -> str:
 
 
 def answer_texts(skey: str, evs: list[dict]) -> list[str]:
-    return [user_turn_text(e) if e.get("type") == "user_turn" else answer_text(e, question_info(skey, e.get("id")))
-            for e in evs]
+    from . import askagent
+    return [user_turn_text(e) if e.get("type") == "user_turn" else askagent.ask_text(e) if askagent.is_ask(e)
+            else answer_text(e, question_info(skey, e.get("id"))) for e in evs]
 
 
 def take_notes(skey: str) -> list[str]:
