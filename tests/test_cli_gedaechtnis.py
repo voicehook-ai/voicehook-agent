@@ -136,10 +136,10 @@ def test_invite_stores_bound_agent_and_ask_answer_use_it(monkeypatch, capsys):
     n = len(seen)
     rc, out, _ = _run(["ask", "Ravi", "Stand?", "--as", "Kai"], capsys)
     assert rc == 2 and "gebunden" in json.loads(out)["hint"] and len(seen) == n
-    # older server: no `agent` in the entry, 5 part token: label as before
+    # older server: no `agent` in the entry: the token is never read, nothing bound
     monkeypatch.setattr(vmulti, "load_relay", lambda **k: {**{x: v for x, v in e.items() if x != "agent"},
                                                          "token": "cm9vbQ.MTk5OQ.c2lk.R2luYQ.c2ln"})
-    assert vask.relay_auth().bound == "Gina"
+    assert vask.relay_auth().bound == ""
 
 
 def test_invite_not_connected_exit_2(capsys):
@@ -581,12 +581,12 @@ def test_sync_and_crawl_show_dropped_and_resend_once_on(monkeypatch, capsys):
 
 
 def test_bound_helper_name_sent_and_foreign_as_refused_before_request(monkeypatch, capsys):
-    """Server #1233 aef14458: a helper credential answers only under the label it was issued for (read from
-    the token, not from the local entry's session name)."""
+    """Server #1235: a helper credential answers only under the agent the server bound it to (`agent` of
+    the entry, never read from the token), not under the local session name."""
     monkeypatch.setattr(w, "find_auth", lambda env=None: None)
-    gina_tok = "cm9vbQ.MTk5OQ.c2lk.R2luYQ.c2ln"   # relay token shape, label "Gina" (no real signature)
     monkeypatch.setattr(vmulti, "load_relay", lambda **k: {"url": "https://voicehook.ai/api/bridge/activity/relay",
-                                                         "token": gina_tok, "helper": "Theo", "label": "Theo"})
+                                                         "token": RELAY_TOKEN, "helper": "Theo", "label": "Theo",
+                                                         "agent": "Gina"})
     seen = []
 
     def http(method, url, body, token, timeout, headers=None):
@@ -656,4 +656,24 @@ def test_hints_by_server_error():
     s = vask.hint_for(429, {"error": "storage_full", "detail": "ask storage full (max 200)"})
     r = vask.hint_for(429, {"error": "rate_limited", "detail": "slow"})
     assert "Speicher" in s and "max 200" in s and "Ratenlimit" in r and s != r
-    assert vask.token_label("a.b.c." + "R2luYQ" + ".sig") == "Gina" and vask.token_label("x.y") == ""
+    assert not hasattr(vask, "token_label")     # the CLI never reads a token
+
+
+def test_helper_without_agent_sends_session_name_and_old_server_hint(monkeypatch, capsys):
+    """Older server (no `agent` in the helpers answer): the session name goes out; a refusal by the server
+    gets the fixed hint to answer over login."""
+    monkeypatch.setattr(w, "find_auth", lambda env=None: None)
+    monkeypatch.setattr(vmulti, "load_relay", lambda **k: {"url": "https://voicehook.ai/api/bridge/activity/relay",
+                                                         "token": RELAY_TOKEN, "helper": "Gina", "label": "Gina"})
+    seen = []
+
+    def http(method, url, body, token, timeout, headers=None):
+        seen.append(body)
+        return 404, {"ok": False, "error": "not_found", "detail": "unknown ask"}
+
+    monkeypatch.setattr(vask, "_http", http)
+    monkeypatch.setenv("VOICEHOOK_SESSION_LABEL", "Gina")
+    rc, out, _ = _run(["answer", "a1", "12"], capsys)
+    assert seen[-1] == {"text": "12", "from": "Gina"}
+    o = json.loads(out)
+    assert rc == 1 and o["hint"] == vask.OLD_SERVER_HELPER

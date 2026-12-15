@@ -56,6 +56,7 @@ ERROR_HINTS = {
 }
 BOUND_404 = ("dieser Zugang ist beim Server an den Namen {bound!r} gebunden und die Frage ging an jemand anderen; "
              "nur das Ziel antwortet (mit `login` / VOICEHOOK_AGENT_KEY ist der Name frei: --as NAME)")
+OLD_SERVER_HELPER = "Server zu alt für ask mit Helfer-Zugang, über login (Rechner-Zugang) antworten"
 
 
 class AskError(RuntimeError):
@@ -191,7 +192,9 @@ def answer(auth, ask_id: str, text: str, *, name: str = "", explicit: bool = Fal
     if status != 200:
         hint = hint_for(status, out)
         bound = " ".join(str(getattr(auth, "bound", "") or "").split())
-        if status == 404 and "nicht gefunden" in hint:
+        if status == 404 and "nicht gefunden" in hint and getattr(auth, "kind", "") == "relay" and not bound:
+            hint = OLD_SERVER_HELPER    # helper entry without `agent`: the server bound it to another name
+        elif status == 404 and "nicht gefunden" in hint:
             hint = BOUND_404.format(bound=bound) if bound else \
                 hint + f" (nur das Ziel antwortet: gesendeter Name {name!r}, sonst --as NAME)"
         raise AskError(hint, status)
@@ -209,25 +212,10 @@ def relay_auth():
     if not u.scheme or not u.netloc:
         return None
     a = vw.Auth("relay", f"{u.scheme}://{u.netloc}", str(rel["token"]))
-    # server #1235: the helpers answer names the bound agent (`agent`, stored in the entry); an
-    # older server without it: the label read from a 5 part token as before (#1233)
-    a.bound = " ".join(str(rel.get("agent") or "").split()) or token_label(str(rel["token"]))
+    # server #1235: the helpers answer names the bound agent (`agent`, stored in the entry). The
+    # CLI never reads a token; without the field (older server) the session's name goes out.
+    a.bound = " ".join(str(rel.get("agent") or "").split())
     return a
-
-
-def token_label(tok: str) -> str:
-    """The label a helper credential was issued for (4th part of the relay token, base64url; server
-    #1233: the helper's only name for ask). Read only to name it and to refuse a foreign --as
-    early; the server checks the signature. '' when it cannot be read. Never the token."""
-    import base64
-    parts = str(tok or "").split(".")
-    if len(parts) != 5:
-        return ""
-    try:
-        raw = base64.urlsafe_b64decode(parts[3] + "=" * (-len(parts[3]) % 4)).decode("utf-8")
-    except (ValueError, UnicodeDecodeError):
-        return ""
-    return " ".join(raw.split())[:80] if "|" not in raw else ""
 
 
 # --------------------------------------------------------------------------- #
