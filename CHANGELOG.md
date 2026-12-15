@@ -3,6 +3,14 @@
 voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the version notes in
 [docs/CLI.md](docs/CLI.md).
 
+## Unreleased (after 0.39.0)
+
+- **Gedächtnis commands (Oliver 15.12.: "CLI crawl, ask, say, invite, login/logout").**
+  - `login` / `logout`: aliases of `connect` and `connect --disconnect`, same behaviour and exit codes.
+  - `invite <agent> [--room ROOM]`: brings the local agent session `<agent>` into a live call of your account as a helper, like the Session Watcher does: `GET /api/device/calls?wait=0` picks the call (`--room`, else the only live call, else the only one you are in; several: exit 2, pass `--room`), `POST /api/device/calls/{room}/helpers` `{labels: [agent]}` (server voicehook-v4 `device_routes.py` `device_helpers`) mints its credential, written to `~/.voicehook/helpers/<agent>.json` (0600, bound to no session). Start that session with `VOICEHOOK_SESSION_LABEL=<agent>`. One JSON line `{ok, type: "invite", agent, room, path, expires_at, hint}`, never a token. Exit 0 ok, 1 server / network error or no live call, 2 not connected (`login`), bad label or several calls.
+  - `crawl [QUERY] [--limit N] [--json]`: `wissen sync` now, then a search for QUERY over the account's knowledge, hits back as `{kennung, typ, thema, text, herkunft, guete}`. The search needs the server route `GET /api/wissen/suche?q=&limit=` (not live yet): without it the answer is `suche: {status: "offen", grund}` and the exit code follows the sync (0 ok, 1 server error, 2 no key).
+  - `ask <agent>` is not in this version: there is no server route yet that hands a question to another agent and returns its answer to the asker.
+
 ## 0.39.0
 
 - **Delta searches the chat index without an agent in the call (Bruno 11.12., draft C).** The caretaker daemon (`voicehook-agent caretaker`) runs a second long poll in its own thread: `POST /api/device/chatsuche/poll` `{capabilities: ["chatsuche"], wait: 25}` with the device token, answers each request with `POST /api/device/chatsuche/{id}` (server voicehook-v4 `chatsuche_allein.py`, switch `VOICEHOOK_DELTA_CHATSUCHE_ALLEIN`, default off). The capability is announced only while the program from `VOICEHOOK_CHATSUCHE_BIN` passes the stat check (checked before every poll and run); same area list and limits as the join path (`chatsuche.run`). The question travels only in request bodies; `~/.voicehook/chatsuche.log` gets status codes and counts. Server 404/403/401 -> back off 5 min.

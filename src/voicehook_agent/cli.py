@@ -4924,6 +4924,74 @@ def _run_wissen(args) -> int:
     return 0 if status == 200 else 1
 
 
+def _run_crawl(args) -> int:
+    """`crawl [QUERY] [--limit N] [--json]`: `wissen sync` now, then a search over the account's
+    knowledge (wissen.search). Exit 0 sync ok (the search may be "offen" on an older server),
+    1 server / network error, 2 no key. Never a key; the hits are the owner's own entries."""
+    from . import device as vdev
+    from . import wissen as vw
+
+    auth = vw.find_auth()
+    try:
+        rep = vw.sync(auth)
+    except vdev.DeviceError as e:
+        rep = {"ok": False, "fehler": str(e)}
+    sync = {k: rep.get(k) for k in ("ok", "eintraege", "geaendert", "gesendet", "neu", "aktualisiert", "fehler")
+            if rep.get(k) is not None}
+    sync["abgelehnt"] = len(rep.get("abgelehnt") or []) + len(rep.get("lokal_aussortiert") or [])
+    suche = None
+    query = " ".join(str(args.query or "").split())
+    if query and auth is not None:
+        try:
+            suche = vw.search(auth, query, args.limit)
+        except vdev.DeviceError as e:
+            suche = {"status": "fehler", "grund": str(e)}
+    obj = {"ok": bool(rep.get("ok")), "type": "crawl", "sync": sync,
+           **({"query": query, "suche": suche} if query else {})}
+    if args.json:
+        print(json.dumps(obj, ensure_ascii=False), flush=True)
+    else:
+        print(f"Crawl: {sync.get('eintraege', 0)} Einträge lokal, gesendet {sync.get('gesendet', 0)} "
+              f"(neu {sync.get('neu', 0)}, aktualisiert {sync.get('aktualisiert', 0)}, abgelehnt {sync['abgelehnt']})"
+              + (f"; Fehler: {sync['fehler']}" if sync.get("fehler") else ""), flush=True)
+        if suche is not None and suche.get("status") == "ok":
+            print(f"Suche \"{query}\": {len(suche['treffer'])} Treffer", flush=True)
+            for h in suche["treffer"]:
+                print(f"  {h.get('typ') or '?'} · {h.get('thema') or '?'}: {str(h.get('text') or '')[:200]}", flush=True)
+        elif suche is not None:
+            print(f"Suche \"{query}\": {suche.get('status')}: {suche.get('grund')}", flush=True)
+    if rep.get("ok"):
+        return 0
+    return 2 if auth is None else 1
+
+
+def _run_invite(args) -> int:
+    """`invite <agent> [--room ROOM]`: a helper credential for the local session <agent> in a live
+    call of this account (device.invite, POST /api/device/calls/{room}/helpers). One JSON line,
+    never the token. Exit 0 ok, 1 server / network error or no live call, 2 bad input or not
+    connected (`voicehook-agent connect`)."""
+    from . import device as vdev
+
+    dev = vdev.load_device()
+    if dev is None:
+        print(json.dumps({"ok": False, "type": "invite", "error": "not_connected",
+                          "hint": "run `voicehook-agent login` (= connect) once"}), flush=True)
+        return 2
+    try:
+        got = vdev.invite(dev, args.agent, args.room or "")
+    except vdev.DeviceError as e:
+        print(json.dumps({"ok": False, "type": "invite", "status": e.status, "error": str(e),
+                          "reason": vdev.reason_text(e.status) if e.status not in (404, 409, 422) else ""},
+                         ensure_ascii=False), flush=True)
+        if e.status == 401:
+            print("[hint] this machine is no longer connected: run `voicehook-agent login`", file=sys.stderr, flush=True)
+        return 2 if e.status in (409, 422) else 1
+    print(json.dumps({"ok": True, "type": "invite", **got,
+                      "hint": f"start the session with VOICEHOOK_SESSION_LABEL={got['agent']}"},
+                     ensure_ascii=False), flush=True)
+    return 0
+
+
 def _kinds(typen: object) -> str:
     return ", ".join(f"{k} {v}" for k, v in sorted((typen or {}).items())) if isinstance(typen, dict) else ""
 
@@ -6488,7 +6556,7 @@ def main(argv: list[str] | None = None) -> None:
     p_wa.add_argument("--foreground", action="store_true", default=False,
                       help="run in this process instead of starting a detached one")
     p_co = sub.add_parser(
-        "connect", help="0.34.0: connect this machine ONCE (approved in the browser by the "
+        "connect", aliases=["login"], help="0.34.0 (alias `login`): connect this machine ONCE (approved in the browser by the "
         "logged-in account owner) so the Session Watcher is active in every call of yours without a "
         "per-call start; --status / --disconnect")
     p_co.add_argument("--name", default=None, help="name of this machine on the account (default: host name)")
@@ -6497,6 +6565,14 @@ def main(argv: list[str] | None = None) -> None:
     p_co.add_argument("--install", action="store_true", default=False,
                       help="also install the autostart (systemd --user / launchd) without asking")
     p_co.add_argument("--no-install", action="store_true", default=False, help="do not offer the autostart")
+    sub.add_parser("logout", help="alias of `connect --disconnect`: forget the device token on this machine")
+    p_inv = sub.add_parser(
+        "invite", help="bring the local agent session AGENT into a live call of your account as a helper "
+        "(POST /api/device/calls/{room}/helpers, needs `login` once): writes its credential to "
+        "~/.voicehook/helpers/AGENT.json (0600); start that session with VOICEHOOK_SESSION_LABEL=AGENT. "
+        "One JSON line, never the token")
+    p_inv.add_argument("agent", help="session label of the agent, 1 to 40 characters")
+    p_inv.add_argument("--room", default=None, help="the call, when several of yours run")
     p_ca = sub.add_parser(
         "caretaker", aliases=["watcher"], help="0.34.0: the Session Watcher daemon (command "
         "`caretaker`, alias `watcher` since 0.35.0): finds your calls itself and "
@@ -6561,9 +6637,23 @@ def main(argv: list[str] | None = None) -> None:
     p_wst = wi_sub.add_parser("status", help="entries on the server per source + the last local run")
     p_wst.add_argument("--json", action="store_true", default=False, help="one JSON line")
     wi_sub.add_parser("forget", help="delete every entry of this machine's key on the server")
+    p_cr = sub.add_parser(
+        "crawl", help="`wissen sync` now, then search your account's knowledge for QUERY and return the "
+        "hits (the search needs the server route GET /api/wissen/suche; without it the answer says "
+        "`offen`). Key: `login` (device) or $VOICEHOOK_AGENT_KEY")
+    p_cr.add_argument("query", nargs="?", default="", help="what to search for after the sync (optional)")
+    p_cr.add_argument("--limit", type=int, default=5, help="hits, 1 to 10 (default 5)")
+    p_cr.add_argument("--json", action="store_true", default=False, help="one JSON line")
     args = ap.parse_args(argv)
     if args.cmd == "wissen":
         sys.exit(_run_wissen(args))
+    if args.cmd == "crawl":
+        sys.exit(_run_crawl(args))
+    if args.cmd == "invite":
+        sys.exit(_run_invite(args))
+    if args.cmd == "logout":
+        args.status, args.disconnect = False, True
+        sys.exit(_run_connect(args))
     if args.cmd == "bridge-session":
         sys.exit(_run_bridge_session(args))
     if args.cmd == "roster":
@@ -6620,7 +6710,7 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(rc)
     if args.cmd == "helper-import":
         sys.exit(_run_helper_import(args))
-    if args.cmd == "connect":
+    if args.cmd in ("connect", "login"):
         sys.exit(_run_connect(args))
     if args.cmd in ("caretaker", "watcher"):
         from . import caretaker as vcare

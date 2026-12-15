@@ -668,3 +668,31 @@ def forget(auth: Auth, http=None) -> tuple[int, dict]:
         st["sent"], st["rejected"], st["parts"], st["refused_reasons"] = {}, {}, {}, []
         save_state(st)
     return status, out
+
+
+# --------------------------------------------------------------------------- #
+# crawl: sync, then a search over the account's knowledge
+# --------------------------------------------------------------------------- #
+SEARCH_PATH = "/api/wissen/suche"   # not on the server yet (Ravi, Teil A); 404/405 = "offen"
+SEARCH_LIMIT = 10                   # server wissen.suchen caps at 10
+QUERY_MAX = 300
+
+
+def search(auth: Auth, query: str, limit: int = 5, http=None) -> dict:
+    """GET /api/wissen/suche?q=&limit= with the same key as the sync. {status: "ok", treffer}
+    | {status: "offen", grund} (server without the route) | {status: "fehler", grund}.
+    A hit carries kennung, typ, thema, text, herkunft, guete as the server sends them."""
+    from urllib.parse import urlencode
+    q = " ".join(str(query or "").split())[:QUERY_MAX]
+    lim = max(1, min(int(limit), SEARCH_LIMIT))
+    status, out = (http or _http)("GET", f"{auth.base}{SEARCH_PATH}?{urlencode({'q': q, 'limit': lim})}",
+                                  None, auth.token())
+    if status in (404, 405):
+        return {"status": "offen", "grund": f"Server hat noch keine Such-Route ({SEARCH_PATH}, HTTP {status})"}
+    if status != 200:
+        return {"status": "fehler", "grund": _err(status, out)}
+    hits = out.get("treffer")
+    keep = ("kennung", "typ", "thema", "text", "herkunft", "guete")
+    treffer = [{k: h.get(k) for k in keep if k in h} for h in hits if isinstance(h, dict)] \
+        if isinstance(hits, list) else []
+    return {"status": "ok", "treffer": treffer}
