@@ -5017,13 +5017,14 @@ def _run_ask(args) -> int:
     error (fixed hint per status), 2 no key or bad input. Never a key, the question is not logged."""
     from . import wissen as vw
 
-    auth = vw.find_auth()
+    auth = vw.find_auth() or vask.relay_auth()
     if auth is None:
         _print_json({"ok": False, "type": "ask", "error": "no_key",
                      "hint": "einmal `voicehook-agent login` oder VOICEHOOK_AGENT_KEY setzen"})
         return 2
     try:
-        got = vask.ask(auth, args.agent, args.question, args.timeout, name=_ask_name(args))
+        got = vask.ask(auth, args.agent, args.question, args.timeout, name=_ask_name(args),
+                       explicit=bool(args.as_name))
     except vask.AskError as e:
         _print_json({"ok": False, "type": "ask", "status": e.status, "hint": e.hint})
         return 2 if e.status == 422 else 1

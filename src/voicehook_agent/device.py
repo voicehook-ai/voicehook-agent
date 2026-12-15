@@ -346,7 +346,8 @@ def invite(dev: dict, label: str, room: str = "", http=http_request, now: float 
     exp = ts(h.get("expires_at")) or t + 3600.0
     try:
         path = vmulti.write_helper(label, str(h["url"]), str(h["token"]), room, exp - t,
-                                   owner_session="", label=label, now=t)
+                                   owner_session="", label=label, agent=str(h.get("agent") or ""),
+                                   now=t)
     except (ValueError, OSError) as e:
         raise DeviceError(f"helper credential not stored: {type(e).__name__}", 0) from None
     return {"agent": label, "room": room, "path": str(path), "expires_at": exp}

@@ -65,8 +65,8 @@ def test_help_lists_new_commands(capsys):
 # invite
 # --------------------------------------------------------------------------- #
 class FakeDevice:
-    def __init__(self, calls, helpers_status=200):
-        self.calls, self.helpers_status, self.seen = calls, helpers_status, []
+    def __init__(self, calls, helpers_status=200, agent=False):
+        self.calls, self.helpers_status, self.seen, self.agent = calls, helpers_status, [], agent
 
     def __call__(self, method, url, body, token, timeout):
         assert token == DEV_TOKEN
@@ -77,7 +77,8 @@ class FakeDevice:
             if self.helpers_status != 200:
                 return self.helpers_status, {"detail": "x"}
             return 200, {"helpers": [{"label": lab, "url": "https://voicehook.ai/api/bridge/activity/relay",
-                                      "token": RELAY_TOKEN, "expires_at": 4_000_000_000.0}
+                                      "token": RELAY_TOKEN, "expires_at": 4_000_000_000.0,
+                                      **({"agent": lab} if self.agent else {})}
                                      for lab in body["labels"]]}
         return 404, {}
 
@@ -106,6 +107,39 @@ def test_invite_writes_helper_and_never_prints_token(monkeypatch, capsys):
     assert os.stat(path).st_mode & 0o077 == 0
     e = json.loads(path.read_text())
     assert e["room"] == "r-1" and e.get("owner_session", "") == ""
+
+
+def test_invite_stores_bound_agent_and_ask_answer_use_it(monkeypatch, capsys):
+    """Server #1235: invite keeps `agent` of the helpers answer; ask / answer with that helper
+    credential go out under it (the token is not read: its label is the machine, 6 parts)."""
+    _connected()
+    _patch(monkeypatch, FakeDevice([{"room": "r-1", "owner_present": True}], agent=True))
+    rc, out, _ = _run(["invite", "Gina"], capsys)
+    assert rc == 0
+    e = json.loads((vmulti.helpers_dir() / "Gina.json").read_text())
+    assert e["agent"] == "Gina"
+    machine_tok = "cm9vbQ.MTk5OQ.c2lk.TWFjQm9vaw.R2luYQ.c2ln"   # label "MacBook", claim "Gina"
+    monkeypatch.setattr(w, "find_auth", lambda env=None: None)
+    monkeypatch.setattr(vmulti, "load_relay", lambda **k: {**e, "token": machine_tok})
+    monkeypatch.setenv("VOICEHOOK_SESSION_LABEL", "irgendwas")
+    seen = []
+
+    def http(method, url, body, token, timeout, headers=None):
+        seen.append((method, body, headers))
+        return 200, {"ok": True, "ask_id": "a1", "status": "answered", "text": "ok"}
+
+    monkeypatch.setattr(vask, "_http", http)
+    rc, _, _ = _run(["answer", "a1", "12"], capsys)
+    assert rc == 0 and seen[-1][1] == {"text": "12", "from": "Gina"}
+    rc, _, _ = _run(["ask", "Ravi", "Stand?"], capsys)
+    assert rc == 0 and seen[-2][2] == {"x-vh-agent": "Gina"}
+    n = len(seen)
+    rc, out, _ = _run(["ask", "Ravi", "Stand?", "--as", "Kai"], capsys)
+    assert rc == 2 and "gebunden" in json.loads(out)["hint"] and len(seen) == n
+    # older server: no `agent` in the entry, 5 part token: label as before
+    monkeypatch.setattr(vmulti, "load_relay", lambda **k: {**{x: v for x, v in e.items() if x != "agent"},
+                                                         "token": "cm9vbQ.MTk5OQ.c2lk.R2luYQ.c2ln"})
+    assert vask.relay_auth().bound == "Gina"
 
 
 def test_invite_not_connected_exit_2(capsys):

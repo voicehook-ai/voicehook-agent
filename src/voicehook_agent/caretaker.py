@@ -288,7 +288,7 @@ class Caretaker:
                 try:
                     vmulti.write_helper(label, str(h["url"]), str(h["token"]), self.room, ttl,
                                         owner_session=str(want[label].get("key") or ""),
-                                        label=label, now=now)
+                                        label=label, agent=str(h.get("agent") or ""), now=now)
                     n += 1
                     done.add(label)
                 except (ValueError, OSError):

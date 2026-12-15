@@ -109,17 +109,17 @@ def _name_headers(name: str) -> dict:
     return {NAME_HEADER: n} if n else {}
 
 
-def ask(auth, to: str, question: str, timeout: float = DEFAULT_TIMEOUT_S, *, name: str = "", http=None,
-        clock=time.monotonic, sleep=time.sleep) -> dict:
+def ask(auth, to: str, question: str, timeout: float = DEFAULT_TIMEOUT_S, *, name: str = "",
+        explicit: bool = False, http=None, clock=time.monotonic, sleep=time.sleep) -> dict:
     """Ask, then long-poll until answered / expired / own timeout. `name`: how the target sees
-    the asker (x-vh-agent of a key). -> {ask_id, to, status: answered|expired|timeout, text?}.
-    AskError on a refusal."""
+    the asker (x-vh-agent of a key; a helper credential: its bound name, see bound_name).
+    -> {ask_id, to, status: answered|expired|timeout, text?}. AskError on a refusal."""
     http = http or _http
     to, question = " ".join(str(to or "").split()), str(question or "").strip()
     if not to or not question:
         raise AskError("Agent und Frage dürfen nicht leer sein", 422)
     timeout = max(TIMEOUT_MIN_S, min(float(timeout), TIMEOUT_MAX_S))
-    hdr = _name_headers(name)
+    hdr = _name_headers(bound_name(auth, name, explicit))
     status, out = http("POST", f"{auth.base}{ASK_PATH}",
                        {"to": to, "question": question, "timeout": int(timeout)}, auth.token(), HTTP_SLACK_S,
                        hdr)
@@ -209,7 +209,9 @@ def relay_auth():
     if not u.scheme or not u.netloc:
         return None
     a = vw.Auth("relay", f"{u.scheme}://{u.netloc}", str(rel["token"]))
-    a.bound = token_label(str(rel["token"]))
+    # server #1235: the helpers answer names the bound agent (`agent`, stored in the entry); an
+    # older server without it: the label read from a 5 part token as before (#1233)
+    a.bound = " ".join(str(rel.get("agent") or "").split()) or token_label(str(rel["token"]))
     return a
 
 
