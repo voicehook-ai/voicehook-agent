@@ -502,9 +502,9 @@ def test_crawl_parses_the_real_search_answer(monkeypatch, capsys):
 class FakeDropping(FakeWissen):
     """#1232 import: kinds off in the settings are dropped visibly (verworfen, _grund, _je_art)."""
 
-    def __init__(self, off=("boards",)):
+    def __init__(self, off=("boards",), with_ids=True):
         super().__init__()
-        self.off, self.imported = set(off), []
+        self.off, self.imported, self.with_ids = set(off), [], with_ids
 
     def __call__(self, method, url, body, token):
         self.urls.append((method, url))
@@ -520,9 +520,12 @@ class FakeDropping(FakeWissen):
                     keep.append(it)
             self.imported += keep
             n = sum(je.values())
-            return 200, {"ok": True, "neu": len(keep), "aktualisiert": 0, "abgelehnt": [], "verworfen": n,
-                         "verworfen_grund": ("in den Einstellungen aus: " + ", ".join(sorted(je))) if n else "",
-                         "verworfen_je_art": je, "quelle_key": "k"}
+            out = {"ok": True, "neu": len(keep), "aktualisiert": 0, "abgelehnt": [], "verworfen": n,
+                   "verworfen_grund": ("in den Einstellungen aus: " + ", ".join(sorted(je))) if n else "",
+                   "verworfen_je_art": je, "quelle_key": "k"}
+            if self.with_ids:   # #1232 9e7d8ef0
+                out["verworfen_kennungen"] = [it["kennung"] for it in body["items"] if it not in keep]
+            return 200, out
         return super().__call__(method, url, body, token)
 
 
@@ -541,3 +544,82 @@ def test_sync_and_crawl_show_dropped_and_resend_once_on(monkeypatch, capsys):
     rc, out, _ = _run(["crawl", "--json"], capsys)
     o = json.loads(out)["sync"]
     assert o["gesendet"] == 1 and o["verworfen"] == 0 and len(fake.imported) == 1
+
+
+def test_bound_helper_name_sent_and_foreign_as_refused_before_request(monkeypatch, capsys):
+    """Server #1233 aef14458: a helper credential answers only under the label it was issued for (read from
+    the token, not from the local entry's session name)."""
+    monkeypatch.setattr(w, "find_auth", lambda env=None: None)
+    gina_tok = "cm9vbQ.MTk5OQ.c2lk.R2luYQ.c2ln"   # relay token shape, label "Gina" (no real signature)
+    monkeypatch.setattr(vmulti, "load_relay", lambda **k: {"url": "https://voicehook.ai/api/bridge/activity/relay",
+                                                         "token": gina_tok, "helper": "Theo", "label": "Theo"})
+    seen = []
+
+    def http(method, url, body, token, timeout, headers=None):
+        seen.append((url, body, headers))
+        return 200, {"ok": True, "ask_id": "a1", "status": "answered"}
+
+    monkeypatch.setattr(vask, "_http", http)
+    monkeypatch.setenv("VOICEHOOK_SESSION_LABEL", "irgendwas")
+    rc, out, _ = _run(["answer", "a1", "12 Calls"], capsys)
+    assert rc == 0 and seen[-1][1] == {"text": "12 Calls", "from": "Gina"} and seen[-1][2] == {}
+    rc, out, _ = _run(["answer", "a1", "x", "--as", "gina"], capsys)     # same name: fine
+    assert rc == 0 and seen[-1][1]["from"] == "Gina"
+    n = len(seen)
+    rc, out, _ = _run(["answer", "a1", "x", "--as", "Kai"], capsys)
+    o = json.loads(out)
+    assert rc == 2 and "gebunden" in o["hint"] and "Gina" in o["hint"] and len(seen) == n   # nothing sent
+
+
+def test_free_name_with_key_and_429_shows_server_detail(monkeypatch, capsys):
+    fake = FakeAsk()
+    _ask_env(monkeypatch, fake)
+    rc, _, _ = _run(["answer", "a1", "Ja", "--as", "Ravi"], capsys)
+    assert rc == 0 and fake.headers == {"x-vh-agent": "Ravi"}
+    assert "Server: max 30 asks per hour" in vask.hint_for(429, {"error": "too_many", "detail": "max 30 asks per hour"})
+
+
+@pytest.mark.parametrize("with_ids", [True, False])
+def test_dropped_by_kennung_and_fallback_without_field(monkeypatch, capsys, with_ids):
+    """#1232 verworfen_kennungen: exactly those count as not sent; an older server: by kind as before."""
+    fake = FakeDropping(with_ids=with_ids)
+    _crawl_env(monkeypatch, fake)
+    rc, out, _ = _run(["wissen", "sync", "--json"], capsys)
+    rep = json.loads(out)
+    assert rc == 0 and rep["verworfen"] == 1
+    st = w.load_state()
+    assert len(st["verworfen"]) == 1 and not st["sent"]
+    assert w.art_of("status") == "boards" and w.art_of("entscheidung") == "fragen" and w.art_of("board") == ""
+
+
+def test_dropped_kennungen_win_over_kind(monkeypatch, capsys):
+    """The server's list decides: an entry of a dropped kind that is not in the list counts as sent."""
+    class Partial(FakeDropping):
+        def __call__(self, method, url, body, token):
+            st, out = super().__call__(method, url, body, token)
+            if url.endswith("/api/wissen/import"):
+                out["verworfen_kennungen"] = []
+            return st, out
+    _crawl_env(monkeypatch, Partial())
+    _run(["wissen", "sync", "--json"], capsys)
+    st = w.load_state()
+    assert not st["verworfen"] and len(st["sent"]) == 1
+
+
+def test_ask_text_shows_from_via_and_verified():
+    v = vask.event({**ASK_EV, "from": "Gina", "from_via": "helper", "from_verified": True})
+    assert v["from_via"] == "helper" and v["from_verified"] is True
+    assert "Gina (verifiziert / verified, helper)" in vask.ask_text(v)
+    k = vask.event({**ASK_EV, "from_via": "key", "from_verified": False})
+    assert "Ravi (Name selbst angegeben / self-declared, key)" in vask.ask_text(k)
+    assert "self-declared" in vask.ask_text(vask.event(ASK_EV))   # old server: no fields, never "verified"
+
+
+def test_hints_by_server_error():
+    assert "Call ist vorbei" in vask.hint_for(410, {"error": "call_ended", "detail": "x"})
+    assert "Helfer-Zugang gilt nicht mehr" in vask.hint_for(410, {"error": "credential_gone", "detail": "x"})
+    assert "abgelaufen" in vask.hint_for(410, {"error": "expired", "detail": "x"})
+    s = vask.hint_for(429, {"error": "storage_full", "detail": "ask storage full (max 200)"})
+    r = vask.hint_for(429, {"error": "rate_limited", "detail": "slow"})
+    assert "Speicher" in s and "max 200" in s and "Ratenlimit" in r and s != r
+    assert vask.token_label("a.b.c." + "R2luYQ" + ".sig") == "Gina" and vask.token_label("x.y") == ""

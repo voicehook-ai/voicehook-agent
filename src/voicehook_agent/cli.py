@@ -5059,7 +5059,7 @@ def _run_answer(args) -> int:
                      "hint": "einmal `voicehook-agent login`, VOICEHOOK_AGENT_KEY oder ein Helfer-Zugang dieser Session"})
         return 2
     try:
-        vask.answer(auth, args.ask_id, args.text, name=_ask_name(args))
+        vask.answer(auth, args.ask_id, args.text, name=_ask_name(args), explicit=bool(args.as_name))
     except vask.AskError as e:
         _print_json({"ok": False, "type": "answer", "status": e.status, "hint": e.hint})
         return 2 if e.status == 422 else 1

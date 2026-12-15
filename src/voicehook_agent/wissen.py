@@ -547,12 +547,15 @@ def sync(auth: Auth | None, *, http=None, root: Path | None = None, send_all: bo
                 pass
             if _norm(out.get("verworfen_grund")):
                 rep["verworfen_grund"] = _norm(out.get("verworfen_grund"))[:200]
+            # server #1232: the dropped entries by kennung; an older server only counts them per kind
+            ks = out.get("verworfen_kennungen")
+            gone = {str(k) for k in ks} if isinstance(ks, list) else None
             for it, h in chunk:
                 k = it["kennung"]
                 sent.pop(k, None)
                 dropped.pop(k, None)
                 art = art_of(it["typ"])
-                if art and art in je_art:
+                if (k in gone) if gone is not None else (art and art in je_art):
                     dropped[k] = {"h": h, "art": art}    # never "sent": goes again once the kind is on
                 elif k in refused:
                     rejected[k] = {"h": h, "grund": refused[k]}
@@ -731,9 +734,9 @@ def search(auth: Auth, query: str, limit: int = 5, http=None) -> dict:
 # --------------------------------------------------------------------------- #
 # kinds in the settings, crawl request of the Gedächtnis page (server voicehook-v4 #1232)
 # --------------------------------------------------------------------------- #
-# server wissen_zaehler.ART_TYPEN: which entry typ belongs to which kind of the settings
-ART_TYPEN = {"boards": ("status", "aufgabe", "board"), "fragen": ("entscheidung", "frage"),
-             "transkripte": ("transkript", "transcript")}
+# server wissen_zaehler.ART_TYPEN (#1232): which entry typ belongs to which kind of the settings; used
+# only to see whether a dropped entry's kind is still off (and for an older server without verworfen_kennungen)
+ART_TYPEN = {"boards": ("status", "aufgabe"), "fragen": ("entscheidung",), "transkripte": ("transkript",)}
 CRAWL_PATH = "/api/wissen/crawl"
 SETTINGS_PATH = "/api/wissen/einstellungen"
 

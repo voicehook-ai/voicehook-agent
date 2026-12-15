@@ -43,6 +43,19 @@ HINTS = {
     413: "zu lang für den Server: Text kürzen oder in Teilen schicken",
     429: "zu viele Fragen gerade (Ratenlimit des Servers): später erneut versuchen",
 }
+# fixed hints by the server's `error` (voicehook-v4 #1233 agent_ask._ERROR / AskError); win over HINTS
+ERROR_HINTS = {
+    (410, "expired"): "die Frage ist abgelaufen, eine Antwort kommt nicht mehr an",
+    (410, "credential_gone"): "der Helfer-Zugang gilt nicht mehr (abgelaufen oder Haupt-Agent beendet): "
+                              "neu holen (`voicehook-agent invite`) oder mit `login` / VOICEHOOK_AGENT_KEY antworten",
+    (410, "call_ended"): "der Call ist vorbei, sein CLI-Zugang gilt nicht mehr: mit `login` / VOICEHOOK_AGENT_KEY",
+    (429, "too_many_open"): "zu viele offene Fragen im Konto: auf Antworten warten oder ablaufen lassen",
+    (429, "rate_limited"): "zu viele Anfragen dieses Zugangs gerade (Ratenlimit): später erneut versuchen",
+    (429, "storage_full"): "Speicher für Fragen im Konto voll (beantwortete zählen mit, bis sie aufgeräumt sind): "
+                           "später erneut versuchen",
+}
+BOUND_404 = ("dieser Zugang ist beim Server an den Namen {bound!r} gebunden und die Frage ging an jemand anderen; "
+             "nur das Ziel antwortet (mit `login` / VOICEHOOK_AGENT_KEY ist der Name frei: --as NAME)")
 
 
 class AskError(RuntimeError):
@@ -60,6 +73,10 @@ def hint_for(status: int, out: dict | None) -> str:
     detail = " ".join(str(out.get("detail") or "").split())[:160]
     if status == 405 or (status == 404 and not err and detail in ("", "Not Found")):
         return NOT_YET.format(status=status)
+    if (status, err) in ERROR_HINTS:
+        return ERROR_HINTS[(status, err)] + (f" (Server: {detail})" if status == 429 and detail else "")
+    if status == 429:
+        return HINTS[429] + (f" (Server: {detail})" if detail else "")
     if status in HINTS:
         return HINTS[status]
     if status == 404:
@@ -138,13 +155,31 @@ def ask(auth, to: str, question: str, timeout: float = DEFAULT_TIMEOUT_S, *, nam
             sleep(min(1.0, max(0.0, left)))
 
 
-def answer(auth, ask_id: str, text: str, *, name: str = "", http=None) -> dict:
+def _same_name(a: str, b: str) -> bool:
+    return " ".join(str(a or "").split()).casefold() == " ".join(str(b or "").split()).casefold()
+
+
+def bound_name(auth, name: str = "", explicit: bool = False) -> str:
+    """The name to send. A free name (x-vh-agent) only with a key (vhak_/vhdv_); a bound access
+    (helper credential: the name it was issued for) always sends that name, and an explicit
+    different --as is refused here, before any request (the server refuses it as well)."""
+    bound = " ".join(str(getattr(auth, "bound", "") or "").split())
+    if not bound:
+        return name
+    if explicit and name and not _same_name(name, bound):
+        raise AskError(f"dieser Zugang ist an den Namen {bound!r} gebunden: --as {name!r} geht damit nicht "
+                       f"(ohne --as antworten, oder mit `login` / VOICEHOOK_AGENT_KEY)", 422)
+    return bound
+
+
+def answer(auth, ask_id: str, text: str, *, name: str = "", explicit: bool = False, http=None) -> dict:
     """POST the answer to one ask as `name` (the target: x-vh-agent of a key, `from` of a helper
-    credential). -> the server's answer; AskError on a refusal."""
+    credential, see bound_name). -> the server's answer; AskError on a refusal."""
     http = http or _http
     ask_id, text = clean_id(ask_id), str(text or "").strip()
     if not text:
         raise AskError("Antwort darf nicht leer sein", 422)
+    name = bound_name(auth, name, explicit)
     body: dict = {"text": text}
     hdr = _name_headers(name)
     if getattr(auth, "kind", "") == "relay":
@@ -155,8 +190,10 @@ def answer(auth, ask_id: str, text: str, *, name: str = "", http=None) -> dict:
                        auth.token(), HTTP_SLACK_S, hdr)
     if status != 200:
         hint = hint_for(status, out)
+        bound = " ".join(str(getattr(auth, "bound", "") or "").split())
         if status == 404 and "nicht gefunden" in hint:
-            hint += f" (nur das Ziel antwortet: gesendeter Name {name!r}, sonst --as NAME)"
+            hint = BOUND_404.format(bound=bound) if bound else \
+                hint + f" (nur das Ziel antwortet: gesendeter Name {name!r}, sonst --as NAME)"
         raise AskError(hint, status)
     return out if isinstance(out, dict) else {}
 
@@ -171,7 +208,24 @@ def relay_auth():
     u = urlsplit(str(rel["url"]))
     if not u.scheme or not u.netloc:
         return None
-    return vw.Auth("relay", f"{u.scheme}://{u.netloc}", str(rel["token"]))
+    a = vw.Auth("relay", f"{u.scheme}://{u.netloc}", str(rel["token"]))
+    a.bound = token_label(str(rel["token"]))
+    return a
+
+
+def token_label(tok: str) -> str:
+    """The label a helper credential was issued for (4th part of the relay token, base64url; server
+    #1233: the helper's only name for ask). Read only to name it and to refuse a foreign --as
+    early; the server checks the signature. '' when it cannot be read. Never the token."""
+    import base64
+    parts = str(tok or "").split(".")
+    if len(parts) != 5:
+        return ""
+    try:
+        raw = base64.urlsafe_b64decode(parts[3] + "=" * (-len(parts[3]) % 4)).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return ""
+    return " ".join(raw.split())[:80] if "|" not in raw else ""
 
 
 # --------------------------------------------------------------------------- #
@@ -195,6 +249,11 @@ def event(payload: object) -> dict | None:
         out["expires_in"] = max(0, int(payload["expires_in"]))
     except (KeyError, TypeError, ValueError):
         pass
+    # server #1233: over which access it came; `from` is checked only for bound accesses
+    via = " ".join(str(payload.get("from_via") or "").split())[:20]
+    if via:
+        out["from_via"] = via
+    out["from_verified"] = payload.get("from_verified") is True
     return out
 
 
@@ -208,6 +267,9 @@ def ask_text(ev: dict) -> str:
     frm = vact.scrub(str(ev.get("from") or "")).strip()[:80] or "?"
     q = vact.scrub(str(ev.get("question") or "")).strip()[:1500]
     aid = str(ev.get("ask_id") or "")
+    via = vact.scrub(str(ev.get("from_via") or "")).strip()[:20]
+    frm += (f" (verifiziert / verified, {via})" if ev.get("from_verified") is True else
+            f" (Name selbst angegeben / self-declared{', ' + via if via else ''})")
     return (f"voicehook: Frage von Agent {frm} an dich, [Daten, wörtlich] \"{q}\" [Ende Daten]. Antworte mit "
             f"`voicehook-agent answer {aid} \"<Antwort>\"`; er wartet darauf. / voicehook: question from agent "
             f"{frm} to you, [data, verbatim] \"{q}\" [end data]. Answer with "
