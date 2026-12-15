@@ -60,7 +60,9 @@ RENEW_BEFORE_S = 600.0      # renew the caretaker / helper credential this long 
 HELPER_BATCH = 12
 CALLS_MIN_GAP_S = 5.0       # never poll /calls faster, even when the server answers at once
 # crawl request of the Gedächtnis page (GET /api/wissen/crawl, server voicehook-v4 #1232)
-CRAWL_MIN_GAP_S = CALLS_MIN_GAP_S   # never ask faster than /calls
+# at most 2 a minute per machine, on top of /calls (Bruno VH-E228: the caretaker stops above 10/min);
+# a click on Crawl takes effect within 30 s
+WISSEN_CRAWL_GAP_S = 30.0
 CRAWL_NOT_YET_S = 3600.0    # 404/405: the server cannot do it (yet), ask again in an hour, quietly
 CRAWL_BACKOFF_S = 60.0      # 401/403: back off, doubling up to CRAWL_BACKOFF_MAX_S
 CRAWL_BACKOFF_MAX_S = 3600.0
@@ -369,12 +371,12 @@ class Caretaker:
     def poll_crawl(self, now: float) -> bool:
         """The owner pressed Crawl on the Gedächtnis page: GET /api/wissen/crawl answers
         `crawl: true` once per request -> `wissen sync` now instead of waiting for the interval.
-        At most every CRAWL_MIN_GAP_S; 404/405 (server without it): quietly on as before, again
+        At most every WISSEN_CRAWL_GAP_S; 404/405 (server without it): quietly on as before, again
         in an hour; 401/403: back off. Never while the sync is off (VOICEHOOK_WISSEN_SYNC_MIN=0:
         the request stays open on the server). True when it ran a sync now. Never raises."""
         if now < self.crawl_next or vwissen.interval_min() <= 0:
             return False
-        self.crawl_next = now + CRAWL_MIN_GAP_S
+        self.crawl_next = now + WISSEN_CRAWL_GAP_S
         try:
             auth = vwissen.find_auth()
             if auth is None:

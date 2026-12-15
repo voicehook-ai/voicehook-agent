@@ -430,9 +430,11 @@ def test_crawl_request_runs_sync_at_once_exactly_once(monkeypatch):
     c, runs = _care(monkeypatch, fake)
     assert c.poll_crawl(0.0) is False and runs == []          # nothing requested
     fake.open = True
-    assert c.poll_crawl(1.0) is False and fake.gets == 1      # min gap: not asked again yet
-    assert c.poll_crawl(10.0) is True and runs[0]["force"] is True
-    assert c.poll_crawl(20.0) is False and len(runs) == 1     # the request is answered once
+    assert vcare.WISSEN_CRAWL_GAP_S == 30.0
+    assert c.poll_crawl(29.0) is False and fake.gets == 1     # min gap 30 s: not asked again yet
+    assert c.poll_crawl(30.0) is True and runs[0]["force"] is True
+    assert c.poll_crawl(59.0) is False and fake.gets == 2     # at most 2 a minute
+    assert c.poll_crawl(60.0) is False and len(runs) == 1     # the request is answered once
 
 
 def test_crawl_route_missing_quietly_hourly(monkeypatch):
