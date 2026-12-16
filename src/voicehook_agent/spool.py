@@ -418,7 +418,8 @@ class SpoolQueue:
         except RuntimeError:
             pass
 
-    def take(self, types, max_n: int = 5, recent_s: float = 600.0) -> list[dict]:
+    def take(self, types, max_n: int = 5, recent_s: float = 600.0,
+             skip_delivered: bool = False) -> list[dict]:
         """0.21.7 (midturn.py): events of `types` the agent has not been shown mid-turn yet,
         oldest first, younger than `recent_s` (by `ts`). Each is shown once; one still unread
         is consumed (acked), so `listen`/`next` never deliver it again. One a consumer
@@ -440,6 +441,8 @@ class SpoolQueue:
             except (TypeError, ValueError):
                 pass
             delivered = seq in self._acked or seq <= self._cursor
+            if delivered and skip_delivered:  # a channel already pushed it into the session
+                continue
             self._shown[seq] = self.clock()
             if ev.get("type") in VOLATILE:
                 out.append({**vtranscript.meta_only(ev), "delivered": delivered})
