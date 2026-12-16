@@ -3,6 +3,10 @@
 voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the version notes in
 [docs/CLI.md](docs/CLI.md).
 
+## Unreleased
+
+- **`call-me --new-call` / `call-me --room ROOM`: start a call and phone the human into it with one command (Ravi 16.12.).** `POST /api/agent/call_me {reason, message?, room?}` with the owner agent key (`VOICEHOOK_AGENT_KEY`): without `--room` the server creates a new call of that account, phones the account's confirmed number into it (Delta picks up, speaks the message and listens) and answers with `room` + `operator_invite_url` once they pick up. `--join --name N --model M` then joins that call and stays (`join … --keep-alive --idle-timeout 0 --json`). Needs no running join and nobody in the room. The number never leaves the server; the key never appears in output. Server part: voicehook-v4 #1254.
+
 ## 0.39.0
 
 - **Delta searches the chat index without an agent in the call (Bruno 11.12., draft C).** The caretaker daemon (`voicehook-agent caretaker`) runs a second long poll in its own thread: `POST /api/device/chatsuche/poll` `{capabilities: ["chatsuche"], wait: 25}` with the device token, answers each request with `POST /api/device/chatsuche/{id}` (server voicehook-v4 `chatsuche_allein.py`, switch `VOICEHOOK_DELTA_CHATSUCHE_ALLEIN`, default off). The capability is announced only while the program from `VOICEHOOK_CHATSUCHE_BIN` passes the stat check (checked before every poll and run); same area list and limits as the join path (`chatsuche.run`). The question travels only in request bodies; `~/.voicehook/chatsuche.log` gets status codes and counts. Server 404/403/401 -> back off 5 min.
