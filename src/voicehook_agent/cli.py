@@ -4855,6 +4855,16 @@ def _client_request(args) -> dict:
     return {"cmd": "status"}
 
 
+def _transkript_line(rep: dict) -> str:
+    """The transcript kind in one line, numbers only (15.12., wissentranskript.py)."""
+    from . import wissentranskript as vwt
+    if rep.get("transkripte") != "an":
+        return "Transkripte: aus (in den Einstellungen der Gedächtnis-Seite; braucht dort auch arten_frei)"
+    t = dict(rep.get("transkript") or {})
+    t["ausgelassen"] = rep.get("ausgelassen") or {}
+    return "Transkripte: an, " + vwt.stats_text(t)
+
+
 def _run_wissen(args) -> int:
     """`wissen sync|status|forget` (0.37.0, wissen.py). Exit 0 ok, 1 server / network error,
     2 no key. Every refusal is printed with its reason; never a text of an entry, never a key."""
@@ -4879,13 +4889,16 @@ def _run_wissen(args) -> int:
                  + (" (Probelauf, nichts gesendet)" if rep.get("dry_run") else
                     f"; gesendet {rep.get('gesendet', 0)} in {rep.get('portionen', 0)} Portion(en): "
                     f"neu {rep.get('neu', 0)}, aktualisiert {rep.get('aktualisiert', 0)}, "
-                    f"abgelehnt {len(rep.get('abgelehnt') or [])}")
+                    f"abgelehnt {len(rep.get('abgelehnt') or [])}"
+                    + (f", am Server bereinigt {rep['bereinigt']}" if rep.get("bereinigt") else ""))
                  + f", lokal aussortiert {len(rep.get('lokal_aussortiert') or [])}"
                  + (f" (davon fremder Call {rep['fremder_call']})" if rep.get("fremder_call") else "")
                  + (f", weiter abgelehnt (unverändert) {rep['weiter_abgelehnt']}" if rep.get("weiter_abgelehnt") else "")
                  + f" ({rep.get('dauer_s', 0)} s)"]
         if rep.get("verworfen") or rep.get("weiter_verworfen"):
             lines.append(_verworfen_line(rep))
+        if "transkripte" in rep:
+            lines.append(_transkript_line(rep))
         for a in (rep.get("abgelehnt") or []) + (rep.get("lokal_aussortiert") or []):
             lines.append(f"  abgelehnt: {a.get('typ') or '?'} · {a.get('thema') or '?'} ({a.get('kennung')}): {a.get('grund')}")
         for v in rep.get("vorschau") or []:
@@ -4934,6 +4947,8 @@ def _run_wissen(args) -> int:
                      + (f", verworfen {last.get('verworfen')} ({_kinds(last.get('verworfen_je_art'))})"
                         if last.get("verworfen") else "")
                      + (f", Fehler: {last.get('fehler')}" if last.get("fehler") else ""))
+        if "transkripte" in last:
+            lines.append("  " + _transkript_line(last))
     for a in st.get("refused_reasons") or []:
         lines.append(f"  abgelehnt: {a.get('typ') or '?'} · {a.get('thema') or '?'} ({a.get('kennung')}): {a.get('grund')}")
     out(obj, lines)
@@ -6706,7 +6721,9 @@ def main(argv: list[str] | None = None) -> None:
         "wissen", help="0.37.0: fill your account's knowledge (Delta's wissen_search) from what this "
         "machine already sent to your calls: the boards of your agent sessions (status, open and "
         "done lines with their context) and your sessions' own questions with the human's answer. "
-        "Never transcripts, files or code. `wissen sync` sends what changed, `wissen status` shows "
+        "Never raw transcripts, files or code; the kind `transkript` (cleaned human and agent texts of "
+        "the local main sessions; the cleaning is a protective layer, not a guarantee) only once you "
+        "switch it on in the settings. `wissen sync` sends what changed, `wissen status` shows "
         "the count and every refusal with its reason, `wissen forget` deletes this machine's "
         "entries. The Session Watcher syncs by itself every $VOICEHOOK_WISSEN_SYNC_MIN minutes "
         "(default 10, 0 = off). Key: `connect` (device) or $VOICEHOOK_AGENT_KEY")

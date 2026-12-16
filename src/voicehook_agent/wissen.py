@@ -23,7 +23,9 @@ mark_own_room: caretaker credential for a call of the device's account, or a joi
 token carries vh.owner_agent=1). A guest in someone else's call, an unproven room or an entry
 without a room (older CLI) is never sent: refused locally as "aussortiert: fremder Call" and
 counted visibly.
-Never sent: transcripts, file contents, code, paths, tool lines, credentials. Goals and Kanban
+Never sent: raw transcripts, file contents, code, paths, tool lines, credentials. 15.12.: the kind
+`transkript` (wissentranskript.py) sends the human's and the agent's visible texts of the local main
+sessions, cleaned by scrub.py, only when the owner switched `transkripte` on (default off). Goals and Kanban
 cards are not sent (they live on the server already); the CLI keeps no session summaries.
 
 Entries: kennung `vha.<typ>.<20 hex>` = sha256(machine id, typ, session, line), deterministic, so
@@ -174,10 +176,42 @@ def split_text(text: str, cap: int = TEXT_MAX) -> list[str]:
     return [f"(Teil {i}/{n}) {p}" for i, p in enumerate(parts, 1)]
 
 
+def split_lines(text: str, cap: int = TEXT_MAX) -> list[str]:
+    """Like split_text, but line breaks stay (typ transkript, #1236): whole lines per part, a line
+    over the room is split with split_text. Every line is whitespace-normalized on its own."""
+    lines = [_norm(ln) for ln in str(text or "").split("\n")]
+    lines = [ln for ln in lines if ln]
+    t = "\n".join(lines)
+    if len(t) <= cap:
+        return [t] if t else []
+    room = cap - PART_PREFIX_MAX
+    units: list[str] = []
+    for ln in lines:
+        if len(ln) <= room:
+            units.append(ln)
+        else:
+            units.extend(p.split(") ", 1)[1] for p in split_text(ln, room))   # ln > room: always parts
+    parts: list[str] = []
+    cur = ""
+    for u in units:
+        if cur and len(cur) + 1 + len(u) > room:
+            parts.append(cur)
+            cur = u
+        else:
+            cur = f"{cur}\n{u}" if cur else u
+    if cur:
+        parts.append(cur)
+    n = len(parts)
+    return [f"(Teil {i}/{n}) {p}" for i, p in enumerate(parts, 1)]
+
+
+LINE_TYPES = ("transkript",)   # types whose text keeps its line breaks (#1236)
+
+
 def expand(base: str, typ: str, thema: str, text: str, herkunft: str) -> list[dict]:
     """One logical entry -> the items to send (one per part)."""
     out = []
-    for i, part in enumerate(split_text(text)):
+    for i, part in enumerate((split_lines if typ in LINE_TYPES else split_text)(text)):
         k = base if i == 0 else f"{base}-t{i + 1}"
         out.append({"kennung": k, "typ": typ[:TYP_MAX], "thema": fit_thema(thema), "text": part,
                     "herkunft": _norm(herkunft)[:HERKUNFT_MAX]})
@@ -460,7 +494,7 @@ def _err(status: int, out: dict) -> str:
 # sync
 # --------------------------------------------------------------------------- #
 def sync(auth: Auth | None, *, http=None, root: Path | None = None, send_all: bool = False,
-         dry_run: bool = False, clock=time.time) -> dict:
+         dry_run: bool = False, clock=time.time, claude_root: Path | None = None) -> dict:
     """Collect, compare with the hashes of the last run, send what changed in portions.
     Returns the report (counts, refusals with reasons, duration); updates the state file
     unless dry_run."""
@@ -470,8 +504,22 @@ def sync(auth: Auth | None, *, http=None, root: Path | None = None, send_all: bo
     items, local = collect(st["machine"], root)
     sent, rejected, parts = st["sent"], st["rejected"], st["parts"]
     dropped = st["verworfen"]   # kennung -> {h, art}: the server dropped it (kind off in the settings)
-    # asked only while something waits as dropped (no extra request otherwise)
-    off = None if dry_run or auth is None or not dropped else kinds_off(auth, http)
+    # settings asked only while something waits as dropped or a local transcript could go (15.12.)
+    from . import wissentranskript as vwt
+    cand = bool(vwt.main_sessions(clock(), claude_root)) if auth is not None else False
+    settings, frei = (settings_read(auth, http) if auth is not None and (cand or (dropped and not dry_run))
+                      else (None, False))
+    off = None if dry_run or settings is None or not dropped else {a for a, on in settings.items() if on is False}
+    # #1236: transkripte gilt nur als an, wenn der Server zusätzlich arten_frei meldet
+    t_on = bool(settings) and settings.get("transkripte") is True and frei
+    tstats = vwt.new_stats()
+    t_files = st.get("transkript_dateien") if isinstance(st.get("transkript_dateien"), dict) else {}
+    t_read: dict[str, list] = {}
+    if t_on:
+        # Art transkript: bereinigt (scrub.py) vor dem Senden; kein has_secret-Filter (der träfe Pfade)
+        for base, typ, thema, text, herk in vwt.entries(st["machine"], clock(), claude_root, stats=tstats,
+                                                        skip=None if send_all else t_files, read=t_read):
+            items.extend(expand(base, typ, thema, text, herk))
     meta = {it["kennung"]: (it["typ"], it["thema"]) for it in items}
     meta.update({r["kennung"]: (r["typ"], r["thema"]) for r in local})
     todo, still_refused, same, still_dropped = [], 0, 0, 0
@@ -504,11 +552,13 @@ def sync(auth: Auth | None, *, http=None, root: Path | None = None, send_all: bo
                 for b, n in parts.items() if isinstance(n, int) and b in new_parts and n > new_parts[b]}
     rep = {"ok": True, "auth": auth.kind if auth else "", "eintraege": len(items),
            "geaendert": len(todo), "unveraendert": same,
-           "gesendet": 0, "neu": 0, "aktualisiert": 0, "portionen": 0, "teile_geloescht": 0,
+           "gesendet": 0, "neu": 0, "aktualisiert": 0, "bereinigt": 0, "portionen": 0, "teile_geloescht": 0,
            "abgelehnt": [], "lokal_aussortiert": [{k: v for k, v in r.items() if k != "h"} for r in local_new],
            "weiter_abgelehnt": still_refused, "typen": _count(it["typ"] for it in items),
            "verworfen": 0, "verworfen_grund": "", "verworfen_je_art": {}, "weiter_verworfen": still_dropped,
-           "fremder_call": sum(1 for r in local_new if r["grund"] == FOREIGN)}
+           "fremder_call": sum(1 for r in local_new if r["grund"] == FOREIGN),
+           "transkripte": "an" if t_on else "aus", "ausgelassen": dict(tstats["ausgelassen"]),
+           "transkript": {k: v for k, v in tstats.items() if k != "ausgelassen"} if t_on else {}}
     if dry_run:
         rep["dry_run"] = True
         rep["vorschau"] = [{k: it[k] for k in ("kennung", "typ", "thema")} | {"zeichen": len(it["text"])}
@@ -531,6 +581,8 @@ def sync(auth: Auth | None, *, http=None, root: Path | None = None, send_all: bo
             rep["gesendet"] += len(chunk)
             rep["neu"] += int(out.get("neu") or 0)
             rep["aktualisiert"] += int(out.get("aktualisiert") or 0)
+            with contextlib.suppress(TypeError, ValueError):
+                rep["bereinigt"] += int(out.get("bereinigt") or 0)   # #1236: Ersetzungen am Server
             refused = {}
             for a in out.get("abgelehnt") or []:
                 if isinstance(a, dict):
@@ -586,9 +638,21 @@ def sync(auth: Auth | None, *, http=None, root: Path | None = None, send_all: bo
         rejected.pop(k, None)     # its source line is gone locally: nothing will send it again
     for k in [k for k in dropped if k not in meta]:
         dropped.pop(k, None)
+    if t_read:
+        # eine Datei gilt als erledigt, wenn jede ihrer Einträge (alle Teile) gesendet ist; dann wird
+        # sie erst wieder gelesen, wenn sie sich ändert
+        by_base: dict[str, list[str]] = {}
+        for it in items:
+            by_base.setdefault(base_of(it["kennung"]), []).append(it["kennung"])
+        for fk, (sig, bases) in t_read.items():
+            if all(k in sent for b in bases for k in by_base.get(b, ())):
+                t_files[fk] = sig
+            else:
+                t_files.pop(fk, None)
+        st["transkript_dateien"] = dict(list(t_files.items())[-5000:])
     rep["dauer_s"] = round(clock() - t0, 3)
     tot = st["totals"]
-    for k in ("gesendet", "neu", "aktualisiert"):
+    for k in ("gesendet", "neu", "aktualisiert", "bereinigt"):
         tot[k] = int(tot.get(k) or 0) + rep[k]
     tot["abgelehnt"] = int(tot.get("abgelehnt") or 0) + len(rep["abgelehnt"])
     tot["lokal_aussortiert"] = int(tot.get("lokal_aussortiert") or 0) + len(local_new)
@@ -646,10 +710,12 @@ def maybe_sync(now: float | None = None, *, log=None, env=None, http=None, force
             if log is not None:
                 log("wissen", ok=int(bool(rep.get("ok"))), eintraege=rep["eintraege"],
                     gesendet=rep["gesendet"], neu=rep["neu"], aktualisiert=rep["aktualisiert"],
+                    bereinigt=rep.get("bereinigt", 0),
                     abgelehnt=len(rep["abgelehnt"]), lokal=len(rep["lokal_aussortiert"]),
                     fremd=rep["fremder_call"], verworfen=rep.get("verworfen", 0),
                     verworfen_je_art=_kinds_text(rep.get("verworfen_je_art")),
                     gruende=";".join(sorted({a["grund"] for a in rep["abgelehnt"]}))[:200],
+                    transkripte=rep.get("transkripte", "aus"), **_transkript_counts(rep),
                     fehler=str(rep.get("fehler") or "")[:120], ms=int(rep["dauer_s"] * 1000))
             return rep
     except Exception:  # noqa: BLE001  never break a watcher
@@ -698,6 +764,7 @@ def forget(auth: Auth, http=None) -> tuple[int, dict]:
     if status == 200:
         st = load_state()
         st["sent"], st["rejected"], st["parts"], st["refused_reasons"] = {}, {}, {}, []
+        st["transkript_dateien"] = {}
         st["verworfen"] = {}
         save_state(st)
     return status, out
@@ -746,17 +813,30 @@ def art_of(typ: object) -> str:
     return next((a for a, typen in ART_TYPEN.items() if t in typen), "")
 
 
-def kinds_off(auth: Auth, http=None) -> set[str] | None:
-    """The kinds switched off in the account's settings (GET /api/wissen/einstellungen), None when
-    unknown (older server, error). Never raises."""
+def settings_read(auth: Auth, http=None) -> tuple[dict | None, bool]:
+    """(settings {boards, fragen, transkripte: bool} | None when unknown, arten_frei) from
+    GET /api/wissen/einstellungen (server voicehook-v4 #1232 / #1236). arten_frei is True only when
+    the server says so. Never raises."""
     try:
         status, out = (http or _http)("GET", f"{auth.base}{SETTINGS_PATH}", None, auth.token())
     except Exception:  # noqa: BLE001
-        return None
-    vals = out.get("einstellungen") if status == 200 and isinstance(out, dict) else None
-    if not isinstance(vals, dict):
-        return None
-    return {str(a) for a, on in vals.items() if on is False}
+        return None, False
+    if status != 200 or not isinstance(out, dict):
+        return None, False
+    vals = out.get("einstellungen")
+    return ({str(a): on for a, on in vals.items()} if isinstance(vals, dict) else None,
+            out.get("arten_frei") is True)
+
+
+def kinds_settings(auth: Auth, http=None) -> dict | None:
+    """The account's settings {boards, fragen, transkripte: bool}, None when unknown. Never raises."""
+    return settings_read(auth, http)[0]
+
+
+def kinds_off(auth: Auth, http=None) -> set[str] | None:
+    """The kinds switched off in the account's settings, None when unknown. Never raises."""
+    vals = kinds_settings(auth, http)
+    return None if vals is None else {a for a, on in vals.items() if on is False}
 
 
 def crawl_requested(auth: Auth, http=None) -> tuple[int, bool]:
@@ -764,6 +844,15 @@ def crawl_requested(auth: Auth, http=None) -> tuple[int, bool]:
     marks the request as fetched with this answer."""
     status, out = (http or _http)("GET", f"{auth.base}{CRAWL_PATH}", None, auth.token())
     return status, bool(status == 200 and isinstance(out, dict) and out.get("crawl") is True)
+
+
+def _transkript_counts(rep: dict) -> dict:
+    """Only numbers of the transcript kind for the watcher's log line (never a text, path or hit)."""
+    t = rep.get("transkript") if isinstance(rep.get("transkript"), dict) else {}
+    ers = t.get("ersetzungen") if isinstance(t.get("ersetzungen"), dict) else {}
+    return {"t_sessions": int(t.get("erfasst") or 0), "t_eintraege": int(t.get("eintraege") or 0),
+            "t_gekuerzt": int(t.get("gekuerzt") or 0), "t_ersetzungen": sum(int(v) for v in ers.values()),
+            "t_ausgelassen": _kinds_text(rep.get("ausgelassen"))}
 
 
 def _kinds_text(je_art: object) -> str:
