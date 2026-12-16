@@ -6243,6 +6243,13 @@ def main(argv: list[str] | None = None) -> None:
         "session (own join or helper via ~/.voicehook/relay.json); Codex: hook install --agent codex")
     p_mcp.add_argument("--agent", default="", metavar="NAME",
                        help="agent name for the default session label (e.g. codex)")
+    # Claude Code channel (research preview): wake a resting session when the human speaks to it
+    p_chan = sub.add_parser(
+        "channel", help="Claude Code channel over stdio (claude/channel): pushes every call event "
+        "meant for this session (addressed_to_you / wake) into the session, also when it is idle; "
+        "start claude with --dangerously-load-development-channels server:<name>")
+    p_chan.add_argument("--session", default=None, metavar="S",
+                        help="join to follow (<slug>/<identity>, slug); default: this session's own join")
     # 0.13.0: manual activity line for agents without the hook
     p_act = sub.add_parser(
         "activity", help="append one line `HH:MM:SS note: <text>` to the activity log of the "
@@ -6579,6 +6586,9 @@ def main(argv: list[str] | None = None) -> None:
             + (["--agent", args.agent] if args.agent else []) \
             + (["--codex-home", args.codex_home] if args.codex_home else [])
         sys.exit(vactivity.main(hook_argv))
+    if args.cmd == "channel":
+        from . import channel as vchannel
+        sys.exit(vchannel.main(["--session", args.session] if args.session else []))
     if args.cmd == "mcp":
         from . import mcpserver
         sys.exit(mcpserver.main(["--agent", args.agent] if args.agent else []))
