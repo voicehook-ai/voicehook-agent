@@ -1024,6 +1024,7 @@ PHONE_REASONS = ("done", "blocked", "decision")
 PHONE_MESSAGE_MAX = {"notify_me": 120, "call_me": 200}
 CLI_PHONE_PATH = "/api/cli/{kind}"
 PHONE_HTTP_TIMEOUT_S = {"notify_me": 20.0, "call_me": 720.0}   # server dials up to 690 s
+CHANNEL_ACTIVE_S = 90.0  # a channel consumer counts as active this long after its last next
 PHONE_SOCK_TIMEOUT_S = {"notify_me": 30.0, "call_me": 750.0, "data": 120.0,  # data: upload
                         "card": 60.0, "upload": 150.0,  # upload: 10 MB + up to 2 cards
                         "transcript": 75.0}  # room wait 10 s + up to 60 s for the parts  # 0.23.1: image upload + wait for the call pages
@@ -1244,6 +1245,9 @@ class _Control:
         # us (name/mention or routed_by_delta); broad turns are read-only context (since_last).
         # Decisions / helper_decisions wake regardless. Off by default (behaviour unchanged).
         self.data_channel = data_channel
+        # Claude Code channel (channel.py): a channel consumer leases events with consumer=channel;
+        # while it is active the PostToolUse hook (take_wake) skips events it already took (no double)
+        self.channel_at = 0.0
         # 0.21.5: the join is the listener: events go into a durable spool (spool.py), `next`
         # leases + acks them; _join() points it at the session dir (memory only until then)
         self.events = vspool.SpoolQueue()
@@ -2277,6 +2281,8 @@ async def _control_handler(ctl: _Control, req: dict) -> dict:
             ctl.listening += 1
         seq = None
         try:
+            if req.get("consumer") == "channel":
+                ctl.channel_at = time.monotonic()
             if req.get("lease"):  # 0.21.5: handed out until the consumer acks it (spool.py)
                 got = await ctl.events.lease(timeout)
                 ev = None if got is None else got[1]
@@ -2326,7 +2332,9 @@ async def _control_handler(ctl: _Control, req: dict) -> dict:
             n = max(1, min(10, int(req.get("max") or 5)))
         except (TypeError, ValueError):
             n = 5
-        evs = ctl.events.take(types, n)
+        # a channel consumer took it already and pushed it into the session: never show it twice
+        chan = ctl.channel_at > 0 and time.monotonic() - ctl.channel_at < CHANNEL_ACTIVE_S
+        evs = ctl.events.take(types, n, skip_delivered=chan)
         await _ack_own_decisions(ctl, evs)  # 0.35.6: shown mid-turn = delivered too
         return {"ok": True, "type": "take_wake", "events": evs, "now": time.time(),
                 "last_say_at": ctl.last_say_at, "pending": len(ctl.events)}
@@ -6250,6 +6258,11 @@ def main(argv: list[str] | None = None) -> None:
         "start claude with --dangerously-load-development-channels server:<name>")
     p_chan.add_argument("--session", default=None, metavar="S",
                         help="join to follow (<slug>/<identity>, slug); default: this session's own join")
+    p_chan.add_argument("--name", default=None, metavar="NAME",
+                        help="name the owner says to bring this session into a call (Delta: 'hol NAME "
+                        "dazu'); default $VOICEHOOK_CHANNEL_NAME, else the session label")
+    p_chan.add_argument("--no-invites", action="store_true",
+                        help="do not announce this session as online for invitations")
     # 0.13.0: manual activity line for agents without the hook
     p_act = sub.add_parser(
         "activity", help="append one line `HH:MM:SS note: <text>` to the activity log of the "
@@ -6588,7 +6601,9 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(vactivity.main(hook_argv))
     if args.cmd == "channel":
         from . import channel as vchannel
-        sys.exit(vchannel.main(["--session", args.session] if args.session else []))
+        sys.exit(vchannel.main((["--session", args.session] if args.session else [])
+                               + (["--name", args.name] if args.name else [])
+                               + (["--no-invites"] if args.no_invites else [])))
     if args.cmd == "mcp":
         from . import mcpserver
         sys.exit(mcpserver.main(["--agent", args.agent] if args.agent else []))

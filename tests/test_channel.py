@@ -80,3 +80,79 @@ def test_serve_starts_pump_after_initialized(monkeypatch):
     lines = [json.loads(x) for x in out.getvalue().splitlines()]
     assert lines[0]["id"] == 1 and lines[1] == {"jsonrpc": "2.0", "id": 2, "result": {"tools": []}}
     assert started.wait(2)
+
+
+# ---- invitations (server agent_invite.py) ------------------------------------------------------
+
+URL = "https://voicehook.ai/r/test-room-AB12?invite=abc.def.ow.sig"
+
+
+def _poller(http, in_call=False, dev=None):
+    sent: list = []
+
+    def resolve(session, wait=0.0):
+        if in_call:
+            return "sock"
+        raise vsession.SessionError("no join")
+
+    p = ch.InvitePoller("Ines", None, sent.append, resolve=resolve, http=http,
+                        load_device=lambda: dev if dev is not None else
+                        {"base": "https://voicehook.ai", "device_token": "vhdv_x"})
+    return p, sent
+
+
+def test_invite_poll_announces_and_pushes_invite():
+    calls = []
+
+    def http(method, url, body, token, timeout):
+        calls.append((method, url, body, token))
+        return 200, {"invites": [{"id": "i1", "name": "Ines", "room": "test-room-AB12", "url": URL,
+                                  "grund": "Backend-Frage"}]}
+
+    p, sent = _poller(http)
+    assert p.step() == 0.0
+    assert calls == [("POST", "https://voicehook.ai/api/device/agents/poll",
+                      {"agents": [{"name": "Ines"}], "wait": 25}, "vhdv_x")]
+    (n,) = sent
+    assert n["params"]["meta"] == {"type": "invite", "name": "Ines", "room": "test-room-AB12",
+                                   "invite_id": "i1"}
+    c = n["params"]["content"]
+    assert f"voicehook-agent join '{URL}' --name 'Ines'" in c and "Backend-Frage" in c
+
+
+def test_invite_poll_silent_in_call_and_backoff():
+    def boom(*a, **k):
+        raise AssertionError("no announce while in a call")
+
+    p, sent = _poller(boom, in_call=True)
+    assert p.step() == ch.INVITE_IN_CALL_S and sent == []
+
+    p, sent = _poller(lambda *a, **k: (404, {}))
+    assert p.step() == ch.INVITE_OFF_S and sent == []
+
+
+def test_invite_bad_url_or_other_name_dropped():
+    p, sent = _poller(lambda *a, **k: (200, {"invites": [
+        {"name": "Ines", "url": "https://evil.example/x'; rm -rf ~"},
+        {"name": "Theo", "url": URL}]}))
+    p.step()
+    assert sent == []
+
+
+def test_spool_take_skips_delivered_for_channel():
+    import asyncio
+    import time as _t
+
+    from voicehook_agent import spool
+
+    async def go():
+        q = spool.SpoolQueue()
+        q.arm()
+        await q.put({"type": "user", "text": "Otto, hallo", "ts": _t.time()})
+        seq, _ev = await q.lease(1.0)
+        q.ack(seq)   # the channel pushed it into the session
+        return q.take(["user"], 5, skip_delivered=True), q.take(["user"], 5)
+
+    chan, plain = asyncio.run(go())
+    assert chan == []
+    assert plain[0]["delivered"] is True   # without a channel: as before
