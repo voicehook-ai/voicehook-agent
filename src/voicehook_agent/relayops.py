@@ -772,11 +772,20 @@ def _is_task(o: dict) -> bool:
 
 def _wanted(o: dict) -> bool:
     return (_is_decision(o) or _is_stale(o) or _is_user_turn(o) or _is_question_check(o)
-            or _is_task(o))
+            or _is_task(o) or _is_ask(o))
+
+
+def _is_ask(o: dict) -> bool:
+    """Another agent asks this helper and waits (askagent.py, relay/next)."""
+    return o.get("type") == "ask"
 
 
 def view(ev: dict) -> dict:
-    """An inbox event as the helper sees it: a stale drop gets its clear text and hint."""
+    """An inbox event as the helper sees it: a stale drop gets its clear text and hint; an ask
+    gets the line how to answer."""
+    if _is_ask(ev):
+        from . import askagent
+        return askagent.event(ev) or ev
     if not _is_stale(ev):
         return ev
     from . import relay as vrelay

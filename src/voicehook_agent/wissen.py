@@ -375,7 +375,7 @@ def state_path() -> Path:
 
 def load_state() -> dict:
     st = _read_json(state_path())
-    for k in ("sent", "rejected", "parts", "totals"):
+    for k in ("sent", "rejected", "parts", "totals", "verworfen"):
         if not isinstance(st.get(k), dict):
             st[k] = {}
     if not isinstance(st.get("machine"), str) or not st["machine"]:
@@ -469,13 +469,20 @@ def sync(auth: Auth | None, *, http=None, root: Path | None = None, send_all: bo
     st = load_state()
     items, local = collect(st["machine"], root)
     sent, rejected, parts = st["sent"], st["rejected"], st["parts"]
+    dropped = st["verworfen"]   # kennung -> {h, art}: the server dropped it (kind off in the settings)
+    # asked only while something waits as dropped (no extra request otherwise)
+    off = None if dry_run or auth is None or not dropped else kinds_off(auth, http)
     meta = {it["kennung"]: (it["typ"], it["thema"]) for it in items}
     meta.update({r["kennung"]: (r["typ"], r["thema"]) for r in local})
-    todo, still_refused, same = [], 0, 0
+    todo, still_refused, same, still_dropped = [], 0, 0, 0
     for it in items:
         h = item_hash(it)
         if not send_all and sent.get(it["kennung"]) == h:
             same += 1
+            continue
+        d = dropped.get(it["kennung"])
+        if not send_all and isinstance(d, dict) and d.get("h") == h and (off is None or d.get("art") in off):
+            still_dropped += 1     # unchanged and its kind still off: sent again once it is on
             continue
         r = rejected.get(it["kennung"])
         if not send_all and isinstance(r, dict) and r.get("h") == h:
@@ -500,6 +507,7 @@ def sync(auth: Auth | None, *, http=None, root: Path | None = None, send_all: bo
            "gesendet": 0, "neu": 0, "aktualisiert": 0, "portionen": 0, "teile_geloescht": 0,
            "abgelehnt": [], "lokal_aussortiert": [{k: v for k, v in r.items() if k != "h"} for r in local_new],
            "weiter_abgelehnt": still_refused, "typen": _count(it["typ"] for it in items),
+           "verworfen": 0, "verworfen_grund": "", "verworfen_je_art": {}, "weiter_verworfen": still_dropped,
            "fremder_call": sum(1 for r in local_new if r["grund"] == FOREIGN)}
     if dry_run:
         rep["dry_run"] = True
@@ -527,10 +535,29 @@ def sync(auth: Auth | None, *, http=None, root: Path | None = None, send_all: bo
             for a in out.get("abgelehnt") or []:
                 if isinstance(a, dict):
                     refused[str(a.get("kennung") or "")] = _norm(a.get("grund")) or "ohne Grund"
+            je_art = out.get("verworfen_je_art") if isinstance(out.get("verworfen_je_art"), dict) else {}
+            for art, n in je_art.items():
+                try:
+                    rep["verworfen_je_art"][str(art)] = rep["verworfen_je_art"].get(str(art), 0) + int(n)
+                except (TypeError, ValueError):
+                    continue
+            try:
+                rep["verworfen"] += int(out.get("verworfen") or 0)
+            except (TypeError, ValueError):
+                pass
+            if _norm(out.get("verworfen_grund")):
+                rep["verworfen_grund"] = _norm(out.get("verworfen_grund"))[:200]
+            # server #1232: the dropped entries by kennung; an older server only counts them per kind
+            ks = out.get("verworfen_kennungen")
+            gone = {str(k) for k in ks} if isinstance(ks, list) else None
             for it, h in chunk:
                 k = it["kennung"]
                 sent.pop(k, None)
-                if k in refused:
+                dropped.pop(k, None)
+                art = art_of(it["typ"])
+                if (k in gone) if gone is not None else (art and art in je_art):
+                    dropped[k] = {"h": h, "art": art}    # never "sent": goes again once the kind is on
+                elif k in refused:
                     rejected[k] = {"h": h, "grund": refused[k]}
                 else:
                     sent[k] = h
@@ -557,6 +584,8 @@ def sync(auth: Auth | None, *, http=None, root: Path | None = None, send_all: bo
         st["parts"] = {b: n for b, n in parts.items() if n > 1}
     for k in [k for k in rejected if k not in meta]:
         rejected.pop(k, None)     # its source line is gone locally: nothing will send it again
+    for k in [k for k in dropped if k not in meta]:
+        dropped.pop(k, None)
     rep["dauer_s"] = round(clock() - t0, 3)
     tot = st["totals"]
     for k in ("gesendet", "neu", "aktualisiert"):
@@ -564,6 +593,7 @@ def sync(auth: Auth | None, *, http=None, root: Path | None = None, send_all: bo
     tot["abgelehnt"] = int(tot.get("abgelehnt") or 0) + len(rep["abgelehnt"])
     tot["lokal_aussortiert"] = int(tot.get("lokal_aussortiert") or 0) + len(local_new)
     st["at"] = clock()
+    tot["verworfen"] = int(tot.get("verworfen") or 0) + rep["verworfen"]
     last = {k: v for k, v in rep.items() if k not in ("abgelehnt", "lokal_aussortiert")}
     last.update(at=st["at"], abgelehnt=len(rep["abgelehnt"]), lokal_aussortiert=len(local_new))
     st["last"] = last
@@ -593,16 +623,17 @@ def due(now: float, env=None, state: dict | None = None) -> bool:
     return now - last >= n * 60
 
 
-def maybe_sync(now: float | None = None, *, log=None, env=None, http=None) -> dict | None:
+def maybe_sync(now: float | None = None, *, log=None, env=None, http=None, force: bool = False) -> dict | None:
     """The automatic run of the watchers: at most every VOICEHOOK_WISSEN_SYNC_MIN minutes, only
     with a key, never raises. Returns the report when it ran, else None. `log(event, **counts)`
-    gets counts and reasons only, never a text."""
+    gets counts and reasons only, never a text. force (a crawl request from the Gedächtnis page):
+    now, without waiting for the interval; VOICEHOOK_WISSEN_SYNC_MIN=0 still means off."""
     try:
         now = time.time() if now is None else now
-        if not due(now, env):
+        if not (force and interval_min(env) > 0) and not due(now, env):
             return None
         with _try_lock() as got:
-            if not got or not due(now, env):
+            if not got or not (force or due(now, env)):
                 return None
             auth = find_auth(env)
             if auth is None:
@@ -616,7 +647,8 @@ def maybe_sync(now: float | None = None, *, log=None, env=None, http=None) -> di
                 log("wissen", ok=int(bool(rep.get("ok"))), eintraege=rep["eintraege"],
                     gesendet=rep["gesendet"], neu=rep["neu"], aktualisiert=rep["aktualisiert"],
                     abgelehnt=len(rep["abgelehnt"]), lokal=len(rep["lokal_aussortiert"]),
-                    fremd=rep["fremder_call"],
+                    fremd=rep["fremder_call"], verworfen=rep.get("verworfen", 0),
+                    verworfen_je_art=_kinds_text(rep.get("verworfen_je_art")),
                     gruende=";".join(sorted({a["grund"] for a in rep["abgelehnt"]}))[:200],
                     fehler=str(rep.get("fehler") or "")[:120], ms=int(rep["dauer_s"] * 1000))
             return rep
@@ -666,5 +698,73 @@ def forget(auth: Auth, http=None) -> tuple[int, dict]:
     if status == 200:
         st = load_state()
         st["sent"], st["rejected"], st["parts"], st["refused_reasons"] = {}, {}, {}, []
+        st["verworfen"] = {}
         save_state(st)
     return status, out
+
+
+# --------------------------------------------------------------------------- #
+# crawl: sync, then a search over the account's knowledge
+# --------------------------------------------------------------------------- #
+SEARCH_PATH = "/api/wissen/suche"   # not on the server yet (Ravi, Teil A); 404/405 = "offen"
+SEARCH_LIMIT = 10                   # server wissen.suchen caps at 10
+QUERY_MAX = 300
+
+
+def search(auth: Auth, query: str, limit: int = 5, http=None) -> dict:
+    """GET /api/wissen/suche?q=&limit= with the same key as the sync. {status: "ok", treffer}
+    | {status: "offen", grund} (server without the route) | {status: "fehler", grund}.
+    A hit carries kennung, typ, thema, text, herkunft, guete as the server sends them."""
+    from urllib.parse import urlencode
+    q = " ".join(str(query or "").split())[:QUERY_MAX]
+    lim = max(1, min(int(limit), SEARCH_LIMIT))
+    status, out = (http or _http)("GET", f"{auth.base}{SEARCH_PATH}?{urlencode({'q': q, 'limit': lim})}",
+                                  None, auth.token())
+    if status in (404, 405):
+        return {"status": "offen", "grund": f"Server hat noch keine Such-Route ({SEARCH_PATH}, HTTP {status})"}
+    if status != 200:
+        return {"status": "fehler", "grund": _err(status, out)}
+    hits = out.get("treffer")
+    keep = ("kennung", "typ", "thema", "text", "herkunft", "guete")
+    treffer = [{k: h.get(k) for k in keep if k in h} for h in hits if isinstance(h, dict)] \
+        if isinstance(hits, list) else []
+    return {"status": "ok", "treffer": treffer}
+
+
+# --------------------------------------------------------------------------- #
+# kinds in the settings, crawl request of the Gedächtnis page (server voicehook-v4 #1232)
+# --------------------------------------------------------------------------- #
+# server wissen_zaehler.ART_TYPEN (#1232): which entry typ belongs to which kind of the settings; used
+# only to see whether a dropped entry's kind is still off (and for an older server without verworfen_kennungen)
+ART_TYPEN = {"boards": ("status", "aufgabe"), "fragen": ("entscheidung",), "transkripte": ("transkript",)}
+CRAWL_PATH = "/api/wissen/crawl"
+SETTINGS_PATH = "/api/wissen/einstellungen"
+
+
+def art_of(typ: object) -> str:
+    t = str(typ or "").strip().lower()
+    return next((a for a, typen in ART_TYPEN.items() if t in typen), "")
+
+
+def kinds_off(auth: Auth, http=None) -> set[str] | None:
+    """The kinds switched off in the account's settings (GET /api/wissen/einstellungen), None when
+    unknown (older server, error). Never raises."""
+    try:
+        status, out = (http or _http)("GET", f"{auth.base}{SETTINGS_PATH}", None, auth.token())
+    except Exception:  # noqa: BLE001
+        return None
+    vals = out.get("einstellungen") if status == 200 and isinstance(out, dict) else None
+    if not isinstance(vals, dict):
+        return None
+    return {str(a) for a, on in vals.items() if on is False}
+
+
+def crawl_requested(auth: Auth, http=None) -> tuple[int, bool]:
+    """GET /api/wissen/crawl: (status, True once per request from the Gedächtnis page). The server
+    marks the request as fetched with this answer."""
+    status, out = (http or _http)("GET", f"{auth.base}{CRAWL_PATH}", None, auth.token())
+    return status, bool(status == 200 and isinstance(out, dict) and out.get("crawl") is True)
+
+
+def _kinds_text(je_art: object) -> str:
+    return ",".join(f"{k}:{v}" for k, v in sorted(je_art.items())) if isinstance(je_art, dict) else ""

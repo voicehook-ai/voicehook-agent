@@ -23,6 +23,7 @@ HELTOK = "hl-" + "z" * 16
 class Net:
     """Fake server for device.http_request."""
 
+    agent = False   # server #1235: the helpers answer names the bound agent
     def __init__(self):
         self.polls = []            # scripted poll answers (status, body)
         self.calls = []            # scripted /calls answers: list of call lists or ints (status)
@@ -48,7 +49,8 @@ class Net:
                                       "expires_at": self.exp}
         if path.endswith("/helpers"):
             return 200, {"helpers": [{"label": l, "url": BASE + "/api/activity/relay",
-                                      "token": HELTOK, "expires_at": self.exp}
+                                      "token": HELTOK, "expires_at": self.exp,
+                                      **({"agent": l} if self.agent else {})}
                                      for l in body["labels"]]}
         return 404, {}
 
@@ -311,6 +313,21 @@ def test_bind_writes_helpers_0600_and_cleans_on_end():
     net.calls = [[]]
     c.step()
     assert list(vmulti.helpers_dir().glob("*.json")) == []
+
+
+def test_bind_stores_bound_agent_only_when_the_server_names_it():
+    """Server #1235: `agent` of the helpers answer lands in the entry; an older server: no field."""
+    for agent in (False, True):
+        net, clk = Net(), Clock()
+        net.agent = agent
+        c = _caretaker(net, clk)
+        net.calls = [[_call("r1")]]
+        c.step()
+        c.bind(c.rel, [{"key": "k1", "label": "Gina", "tp": ""}])
+        d = json.loads((vmulti.helpers_dir() / "Gina.json").read_text())
+        assert d.get("agent") == ("Gina" if agent else None)
+        net.calls = [[]]
+        c.step()
 
 
 def test_bind_uses_registry_label_of_the_session(tmp_path):

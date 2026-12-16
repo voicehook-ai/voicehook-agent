@@ -59,6 +59,13 @@ RETRY_MAX_S = 600.0
 RENEW_BEFORE_S = 600.0      # renew the caretaker / helper credential this long before it ends
 HELPER_BATCH = 12
 CALLS_MIN_GAP_S = 5.0       # never poll /calls faster, even when the server answers at once
+# crawl request of the Gedächtnis page (GET /api/wissen/crawl, server voicehook-v4 #1232)
+# at most 2 a minute per machine, on top of /calls (Bruno VH-E228: the caretaker stops above 10/min);
+# a click on Crawl takes effect within 30 s
+WISSEN_CRAWL_GAP_S = 30.0
+CRAWL_NOT_YET_S = 3600.0    # 404/405: the server cannot do it (yet), ask again in an hour, quietly
+CRAWL_BACKOFF_S = 60.0      # 401/403: back off, doubling up to CRAWL_BACKOFF_MAX_S
+CRAWL_BACKOFF_MAX_S = 3600.0
 
 UNIT_NAME = "voicehook-caretaker.service"
 PLIST_LABEL = "ai.voicehook.caretaker"
@@ -110,6 +117,9 @@ class Caretaker:
         self.retry_gap: dict[str, float] = {}
         self.bind_off_until = 0.0
         self.bind_why = ""          # reason of the last failed helper request (shown to the owner)
+        self.wissen_http = None     # wissen-shaped http (method, url, body, token) for tests
+        self.crawl_next = 0.0
+        self.crawl_gap = CRAWL_BACKOFF_S
 
     # ----- credential of the current call -----
     def _rel_from(self, room: str, got: dict, now: float) -> dict:
@@ -278,7 +288,7 @@ class Caretaker:
                 try:
                     vmulti.write_helper(label, str(h["url"]), str(h["token"]), self.room, ttl,
                                         owner_session=str(want[label].get("key") or ""),
-                                        label=label, now=now)
+                                        label=label, agent=str(h.get("agent") or ""), now=now)
                     n += 1
                     done.add(label)
                 except (ValueError, OSError):
@@ -344,7 +354,8 @@ class Caretaker:
                 self.tick(now)
         # 0.37.0 Wissen sync: the owner's knowledge from the local boards / decisions, with or
         # without a call; at most every VOICEHOOK_WISSEN_SYNC_MIN minutes (0 = off), never raises
-        vwissen.maybe_sync(log=log)
+        if not self.poll_crawl(now):
+            vwissen.maybe_sync(log=log)
         if calls is None:
             return min(ERROR_BACKOFF_MAX_S, 5.0 * (2 ** min(self.fails, 6)))
         if self.wait_s <= 0:
@@ -356,6 +367,40 @@ class Caretaker:
         if self.watcher is not None:
             gap = min(gap, self.next_tick - self.clock())
         return max(0.0, gap)
+
+    def poll_crawl(self, now: float) -> bool:
+        """The owner pressed Crawl on the Gedächtnis page: GET /api/wissen/crawl answers
+        `crawl: true` once per request -> `wissen sync` now instead of waiting for the interval.
+        At most every WISSEN_CRAWL_GAP_S; 404/405 (server without it): quietly on as before, again
+        in an hour; 401/403: back off. Never while the sync is off (VOICEHOOK_WISSEN_SYNC_MIN=0:
+        the request stays open on the server). True when it ran a sync now. Never raises."""
+        if now < self.crawl_next or vwissen.interval_min() <= 0:
+            return False
+        self.crawl_next = now + WISSEN_CRAWL_GAP_S
+        try:
+            auth = vwissen.find_auth()
+            if auth is None:
+                return False
+            status, want = vwissen.crawl_requested(auth, self.wissen_http)
+        except Exception as e:  # noqa: BLE001  never break the daemon
+            log("crawl", ok=0, type=type(e).__name__)
+            return False
+        if status in (404, 405):
+            self.crawl_next = now + CRAWL_NOT_YET_S
+            return False
+        if status in (401, 403):
+            self.crawl_next = now + self.crawl_gap
+            log("crawl", ok=0, status=status, wait=int(self.crawl_gap))
+            self.crawl_gap = min(CRAWL_BACKOFF_MAX_S, self.crawl_gap * 2)
+            return False
+        if status != 200:
+            log("crawl", ok=0, status=status)
+            return False
+        self.crawl_gap = CRAWL_BACKOFF_S
+        if not want:
+            return False
+        log("crawl", angefordert=1)
+        return vwissen.maybe_sync(log=log, force=True, http=self.wissen_http) is not None
 
     def tick(self, now: float) -> None:
         try:

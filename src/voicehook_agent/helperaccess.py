@@ -232,7 +232,8 @@ def import_credential(raw: str, name: str | None = None) -> dict:
     key = explicit or vmulti.helper_key(os.environ.get(vmulti.LABEL_ENV)) or vmulti.helper_key(label)
     key = key or DEFAULT_HELPER  # a relay.json copy without label, no session label
     owner = "" if explicit else vmulti.own_session_hash()
+    agent = str(d.get("agent") or "") if isinstance(d, dict) else ""
     path = vmulti.write_helper(key, rel["url"], rel["token"], room, exp, owner_session=owner,
-                               label=label)
+                               label=label, agent=agent)
     return {"path": str(path), "name": key, "bound": bool(owner),
             "legacy": vmulti.is_legacy_helper(vmulti.load_main_relay())}

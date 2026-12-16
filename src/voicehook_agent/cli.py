@@ -231,6 +231,7 @@ from . import __version__, relay
 from . import a2a as va2a
 from . import activity as vactivity
 from . import agentkey as vagentkey
+from . import askagent as vask
 from . import boardlist as vboardlist
 from . import callerseat as vcallerseat
 from . import calltranscript as vtranscript
@@ -3576,6 +3577,17 @@ async def _connect_and_listen(
                     ctl.events.put_nowait(ev)
                 _print_event(json_mode, "system", ev["summary"], topic=topic,
                              **{k: ev[k] for k in ("from", "kind", "id", "name", "size") if k in ev})
+        elif topic == vask.TOPIC:
+            # another agent asks us and waits (askagent.py): only from the worker or the server
+            # itself (no participant: a server-API packet, nobody in the room can send one);
+            # a `next` event that wakes `listen`, printed without the question
+            if pkt.participant is None or _from_worker(room, pkt):
+                ev = vask.event(payload)
+                if ev is not None:
+                    if ctl is not None:
+                        ctl.events.put_nowait(ev)
+                    _print_event(json_mode, "system", f"({topic}) ask_id={ev['ask_id']} from={ev['from']}",
+                                 topic=topic, ask_id=ev["ask_id"], **{"from": ev["from"]})
         elif topic == vtranscript.TOPIC:
             # the call's transcript (a requested one or Delta's send_transcript); the lines
             # never go to stdout or a log here, only counts
@@ -4872,6 +4884,8 @@ def _run_wissen(args) -> int:
                  + (f" (davon fremder Call {rep['fremder_call']})" if rep.get("fremder_call") else "")
                  + (f", weiter abgelehnt (unverändert) {rep['weiter_abgelehnt']}" if rep.get("weiter_abgelehnt") else "")
                  + f" ({rep.get('dauer_s', 0)} s)"]
+        if rep.get("verworfen") or rep.get("weiter_verworfen"):
+            lines.append(_verworfen_line(rep))
         for a in (rep.get("abgelehnt") or []) + (rep.get("lokal_aussortiert") or []):
             lines.append(f"  abgelehnt: {a.get('typ') or '?'} · {a.get('thema') or '?'} ({a.get('kennung')}): {a.get('grund')}")
         for v in rep.get("vorschau") or []:
@@ -4917,11 +4931,148 @@ def _run_wissen(args) -> int:
                      f"{last.get('eintraege', 0)} Einträge, gesendet {last.get('gesendet', 0)}, neu {last.get('neu', 0)}, "
                      f"aktualisiert {last.get('aktualisiert', 0)}, abgelehnt {last.get('abgelehnt', 0)}, "
                      f"lokal aussortiert {last.get('lokal_aussortiert', 0)}"
+                     + (f", verworfen {last.get('verworfen')} ({_kinds(last.get('verworfen_je_art'))})"
+                        if last.get("verworfen") else "")
                      + (f", Fehler: {last.get('fehler')}" if last.get("fehler") else ""))
     for a in st.get("refused_reasons") or []:
         lines.append(f"  abgelehnt: {a.get('typ') or '?'} · {a.get('thema') or '?'} ({a.get('kennung')}): {a.get('grund')}")
     out(obj, lines)
     return 0 if status == 200 else 1
+
+
+def _run_crawl(args) -> int:
+    """`crawl [QUERY] [--limit N] [--json]`: `wissen sync` now, then a search over the account's
+    knowledge (wissen.search). Exit 0 sync ok (the search may be "offen" on an older server),
+    1 server / network error, 2 no key. Never a key; the hits are the owner's own entries."""
+    from . import device as vdev
+    from . import wissen as vw
+
+    auth = vw.find_auth()
+    try:
+        rep = vw.sync(auth)
+    except vdev.DeviceError as e:
+        rep = {"ok": False, "fehler": str(e)}
+    sync = {k: rep.get(k) for k in ("ok", "eintraege", "geaendert", "gesendet", "neu", "aktualisiert", "fehler",
+                                    "verworfen", "verworfen_grund", "verworfen_je_art", "weiter_verworfen")
+            if rep.get(k) is not None}
+    sync["abgelehnt"] = len(rep.get("abgelehnt") or []) + len(rep.get("lokal_aussortiert") or [])
+    suche = None
+    query = " ".join(str(args.query or "").split())
+    if query and auth is not None:
+        try:
+            suche = vw.search(auth, query, args.limit)
+        except vdev.DeviceError as e:
+            suche = {"status": "fehler", "grund": str(e)}
+    obj = {"ok": bool(rep.get("ok")), "type": "crawl", "sync": sync,
+           **({"query": query, "suche": suche} if query else {})}
+    if args.json:
+        print(json.dumps(obj, ensure_ascii=False), flush=True)
+    else:
+        print(f"Crawl: {sync.get('eintraege', 0)} Einträge lokal, gesendet {sync.get('gesendet', 0)} "
+              f"(neu {sync.get('neu', 0)}, aktualisiert {sync.get('aktualisiert', 0)}, abgelehnt {sync['abgelehnt']})"
+              + (f"; Fehler: {sync['fehler']}" if sync.get("fehler") else ""), flush=True)
+        if sync.get("verworfen") or sync.get("weiter_verworfen"):
+            print(_verworfen_line(sync), flush=True)
+        if suche is not None and suche.get("status") == "ok":
+            print(f"Suche \"{query}\": {len(suche['treffer'])} Treffer", flush=True)
+            for h in suche["treffer"]:
+                print(f"  {h.get('typ') or '?'} · {h.get('thema') or '?'}: {str(h.get('text') or '')[:200]}", flush=True)
+        elif suche is not None:
+            print(f"Suche \"{query}\": {suche.get('status')}: {suche.get('grund')}", flush=True)
+    if rep.get("ok"):
+        return 0
+    return 2 if auth is None else 1
+
+
+def _run_invite(args) -> int:
+    """`invite <agent> [--room ROOM]`: a helper credential for the local session <agent> in a live
+    call of this account (device.invite, POST /api/device/calls/{room}/helpers). One JSON line,
+    never the token. Exit 0 ok, 1 server / network error or no live call, 2 bad input or not
+    connected (`voicehook-agent connect`)."""
+    from . import device as vdev
+
+    dev = vdev.load_device()
+    if dev is None:
+        print(json.dumps({"ok": False, "type": "invite", "error": "not_connected",
+                          "hint": "run `voicehook-agent login` (= connect) once"}), flush=True)
+        return 2
+    try:
+        got = vdev.invite(dev, args.agent, args.room or "")
+    except vdev.DeviceError as e:
+        print(json.dumps({"ok": False, "type": "invite", "status": e.status, "error": str(e),
+                          "reason": vdev.reason_text(e.status) if e.status not in (404, 409, 422) else ""},
+                         ensure_ascii=False), flush=True)
+        if e.status == 401:
+            print("[hint] this machine is no longer connected: run `voicehook-agent login`", file=sys.stderr, flush=True)
+        return 2 if e.status in (409, 422) else 1
+    print(json.dumps({"ok": True, "type": "invite", **got,
+                      "hint": f"start the session with VOICEHOOK_SESSION_LABEL={got['agent']}"},
+                     ensure_ascii=False), flush=True)
+    return 0
+
+
+def _run_ask(args) -> int:
+    """`ask <agent> "<frage>" [--timeout S]`: ask another agent of the account and wait for its
+    answer (askagent.py). One JSON line. Exit 0 answered, 1 expired / timeout / refused / server
+    error (fixed hint per status), 2 no key or bad input. Never a key, the question is not logged."""
+    from . import wissen as vw
+
+    auth = vw.find_auth() or vask.relay_auth()
+    if auth is None:
+        _print_json({"ok": False, "type": "ask", "error": "no_key",
+                     "hint": "einmal `voicehook-agent login` oder VOICEHOOK_AGENT_KEY setzen"})
+        return 2
+    try:
+        got = vask.ask(auth, args.agent, args.question, args.timeout, name=_ask_name(args),
+                       explicit=bool(args.as_name))
+    except vask.AskError as e:
+        _print_json({"ok": False, "type": "ask", "status": e.status, "hint": e.hint})
+        return 2 if e.status == 422 else 1
+    ok = got["status"] == "answered"
+    if not ok:
+        wait_s = int(max(vask.TIMEOUT_MIN_S, min(args.timeout, vask.TIMEOUT_MAX_S)))
+        got["hint"] = ("die Frage ist abgelaufen, ohne Antwort" if got["status"] == "expired" else
+                       f"keine Antwort in {wait_s} s; die Frage bleibt beim Server, bis sie abläuft")
+    _print_json({"ok": ok, "type": "ask", "agent": got.pop("to", "") or " ".join(args.agent.split()), **got})
+    return 0 if ok else 1
+
+
+def _ask_name(args) -> str:
+    """This agent's name for ask / answer: --as, else the session's name in the call (the hook's
+    `from`: $VOICEHOOK_SESSION_LABEL > title of the session > ...)."""
+    if getattr(args, "as_name", None):
+        return " ".join(args.as_name.split())
+    try:
+        return vrelayops.session_label()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _run_answer(args) -> int:
+    """`answer <ask_id> "<text>"`: answer an `ask` event (askagent.py). Key: `login` /
+    VOICEHOOK_AGENT_KEY, else the helper credential of this session. Exit 0 ok, 1 refused /
+    server error, 2 no key or bad input."""
+    from . import wissen as vw
+
+    auth = vw.find_auth() or vask.relay_auth()
+    if auth is None:
+        _print_json({"ok": False, "type": "answer", "error": "no_key",
+                     "hint": "einmal `voicehook-agent login`, VOICEHOOK_AGENT_KEY oder ein Helfer-Zugang dieser Session"})
+        return 2
+    try:
+        vask.answer(auth, args.ask_id, args.text, name=_ask_name(args), explicit=bool(args.as_name))
+    except vask.AskError as e:
+        _print_json({"ok": False, "type": "answer", "status": e.status, "hint": e.hint})
+        return 2 if e.status == 422 else 1
+    _print_json({"ok": True, "type": "answer", "ask_id": args.ask_id.strip()})
+    return 0
+
+
+def _verworfen_line(rep: dict) -> str:
+    """Entries the server dropped because their kind is off in the settings (server #1232), visible."""
+    return (f"  verworfen: {rep.get('verworfen', 0)} ({_kinds(rep.get('verworfen_je_art')) or '?'})"
+            + (f": {rep['verworfen_grund']}" if rep.get("verworfen_grund") else "")
+            + (f"; weiter verworfen (unverändert) {rep['weiter_verworfen']}" if rep.get("weiter_verworfen") else ""))
 
 
 def _kinds(typen: object) -> str:
@@ -6488,7 +6639,7 @@ def main(argv: list[str] | None = None) -> None:
     p_wa.add_argument("--foreground", action="store_true", default=False,
                       help="run in this process instead of starting a detached one")
     p_co = sub.add_parser(
-        "connect", help="0.34.0: connect this machine ONCE (approved in the browser by the "
+        "connect", aliases=["login"], help="0.34.0 (alias `login`): connect this machine ONCE (approved in the browser by the "
         "logged-in account owner) so the Session Watcher is active in every call of yours without a "
         "per-call start; --status / --disconnect")
     p_co.add_argument("--name", default=None, help="name of this machine on the account (default: host name)")
@@ -6497,6 +6648,14 @@ def main(argv: list[str] | None = None) -> None:
     p_co.add_argument("--install", action="store_true", default=False,
                       help="also install the autostart (systemd --user / launchd) without asking")
     p_co.add_argument("--no-install", action="store_true", default=False, help="do not offer the autostart")
+    sub.add_parser("logout", help="alias of `connect --disconnect`: forget the device token on this machine")
+    p_inv = sub.add_parser(
+        "invite", help="bring the local agent session AGENT into a live call of your account as a helper "
+        "(POST /api/device/calls/{room}/helpers, needs `login` once): writes its credential to "
+        "~/.voicehook/helpers/AGENT.json (0600); start that session with VOICEHOOK_SESSION_LABEL=AGENT. "
+        "One JSON line, never the token")
+    p_inv.add_argument("agent", help="session label of the agent, 1 to 40 characters")
+    p_inv.add_argument("--room", default=None, help="the call, when several of yours run")
     p_ca = sub.add_parser(
         "caretaker", aliases=["watcher"], help="0.34.0: the Session Watcher daemon (command "
         "`caretaker`, alias `watcher` since 0.35.0): finds your calls itself and "
@@ -6561,9 +6720,47 @@ def main(argv: list[str] | None = None) -> None:
     p_wst = wi_sub.add_parser("status", help="entries on the server per source + the last local run")
     p_wst.add_argument("--json", action="store_true", default=False, help="one JSON line")
     wi_sub.add_parser("forget", help="delete every entry of this machine's key on the server")
+    p_ask = sub.add_parser(
+        "ask", help="ask another agent of your account and WAIT for its answer (POST /api/agent/ask, "
+        "then long-poll until answered, expired or --timeout). One JSON line with the answer text. "
+        "Key: `login` (device) or $VOICEHOOK_AGENT_KEY")
+    p_ask.add_argument("agent", help="name of the agent, as in the responsibility list / its session label")
+    p_ask.add_argument("question", help="the question")
+    p_ask.add_argument("--timeout", type=float, default=vask.DEFAULT_TIMEOUT_S, metavar="S",
+                       help=f"seconds to wait for the answer (default {int(vask.DEFAULT_TIMEOUT_S)}, "
+                       f"{int(vask.TIMEOUT_MIN_S)} to {int(vask.TIMEOUT_MAX_S)}, the server's limits)")
+    p_ask.add_argument("--as", dest="as_name", default=None, metavar="NAME",
+                       help="your name as the other agent sees it (default: $VOICEHOOK_SESSION_LABEL / "
+                       "the session's name)")
+    p_ans = sub.add_parser(
+        "answer", help="answer a question another agent asked you (`ask` event in next / relay-next / "
+        "the hook): POST /api/agent/ask/{ask_id}/answer")
+    p_ans.add_argument("ask_id", help="ask_id of the ask event")
+    p_ans.add_argument("text", help="your answer")
+    p_ans.add_argument("--as", dest="as_name", default=None, metavar="NAME",
+                       help="your name, the one the question was asked to (default: $VOICEHOOK_SESSION_LABEL "
+                       "/ the session's name); only the target may answer")
+    p_cr = sub.add_parser(
+        "crawl", help="`wissen sync` now, then search your account's knowledge for QUERY and return the "
+        "hits (the search needs the server route GET /api/wissen/suche; without it the answer says "
+        "`offen`). Key: `login` (device) or $VOICEHOOK_AGENT_KEY")
+    p_cr.add_argument("query", nargs="?", default="", help="what to search for after the sync (optional)")
+    p_cr.add_argument("--limit", type=int, default=5, help="hits, 1 to 10 (default 5)")
+    p_cr.add_argument("--json", action="store_true", default=False, help="one JSON line")
     args = ap.parse_args(argv)
     if args.cmd == "wissen":
         sys.exit(_run_wissen(args))
+    if args.cmd == "crawl":
+        sys.exit(_run_crawl(args))
+    if args.cmd == "ask":
+        sys.exit(_run_ask(args))
+    if args.cmd == "answer":
+        sys.exit(_run_answer(args))
+    if args.cmd == "invite":
+        sys.exit(_run_invite(args))
+    if args.cmd == "logout":
+        args.status, args.disconnect = False, True
+        sys.exit(_run_connect(args))
     if args.cmd == "bridge-session":
         sys.exit(_run_bridge_session(args))
     if args.cmd == "roster":
@@ -6620,7 +6817,7 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(rc)
     if args.cmd == "helper-import":
         sys.exit(_run_helper_import(args))
-    if args.cmd == "connect":
+    if args.cmd in ("connect", "login"):
         sys.exit(_run_connect(args))
     if args.cmd in ("caretaker", "watcher"):
         from . import caretaker as vcare

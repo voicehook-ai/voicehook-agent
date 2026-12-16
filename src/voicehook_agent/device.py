@@ -14,6 +14,7 @@ Server contract (voicehook-v4), base `$VOICEHOOK_API` (default https://voicehook
 * GET  /api/device/calls?wait=25 (Bearer device token) -> {calls: [{room, started_at, owner_present}]}
 * POST /api/device/calls/{room}/caretaker -> {url, token, expires_at} (relay credential, owner rights)
 * POST /api/device/calls/{room}/helpers {labels} -> {helpers: [{label, url, token, expires_at}]}
+  (also `voicehook-agent invite <agent>`, see invite())
 * 401 = revoked / unknown device token.
 
 ~/.voicehook/device.json (0600, dir 0700) holds the device token: a credential the USER
@@ -93,12 +94,12 @@ def api_base(env=None) -> str:
 
 
 def http_request(method: str, url: str, body: dict | None = None, token: str = "",
-                 timeout: float = HTTP_TIMEOUT_S) -> tuple[int, dict]:
+                 timeout: float = HTTP_TIMEOUT_S, headers: dict | None = None) -> tuple[int, dict]:
     """One request -> (status, json dict). Network failure: DeviceError(status 0) with the
-    exception class only."""
+    exception class only. `headers`: extra headers (e.g. x-vh-agent), never the token."""
     import urllib.error
     import urllib.request
-    headers = {"content-type": "application/json", "user-agent": "voicehook-agent"}
+    headers = {"content-type": "application/json", "user-agent": "voicehook-agent", **(headers or {})}
     if token:
         headers["authorization"] = f"Bearer {token}"
     data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -301,6 +302,55 @@ def helper_credentials(dev: dict, room: str, labels: list[str], http=http_reques
     hs = out.get("helpers")
     return [h for h in hs if isinstance(h, dict) and h.get("label") and h.get("url") and h.get("token")] \
         if isinstance(hs, list) else []
+
+
+def pick_call(calls: list[dict], room: str = "") -> str:
+    """The call for `invite`: --room when it is one of the account's live calls, else the only
+    live call, else the only one the owner is in. DeviceError 404 (none / not found) or 409
+    (several, pass --room)."""
+    rooms = [str(c.get("room")) for c in calls if isinstance(c, dict) and c.get("room")]
+    if room:
+        if room in rooms:
+            return room
+        raise DeviceError("this call is not a live call of this account", 404)
+    if not rooms:
+        raise DeviceError("no live call of this account", 404)
+    if len(rooms) == 1:
+        return rooms[0]
+    present = [str(c["room"]) for c in calls if isinstance(c, dict) and c.get("room") and c.get("owner_present")]
+    if len(present) == 1:
+        return present[0]
+    raise DeviceError("several live calls, pass --room", 409)
+
+
+def invite(dev: dict, label: str, room: str = "", http=http_request, now: float | None = None) -> dict:
+    """`invite <agent>`: one helper credential for the session `label` in a live call of this
+    account (POST /api/device/calls/{room}/helpers, like the caretaker), written to
+    ~/.voicehook/helpers/<label>.json (0600) bound to no session: the agent session started with
+    VOICEHOOK_SESSION_LABEL=<label> feeds the call with it. Returns {agent, room, path,
+    expires_at}; never the token. DeviceError on any failure."""
+    from . import multisession as vmulti
+    from . import relayops as vrelayops
+    try:
+        label = vrelayops.check_from(label)
+    except vrelayops.RelayError as e:
+        raise DeviceError(str(e), 422) from None
+    if not vmulti.helper_key(label):
+        raise DeviceError("session label must hold letters or digits", 422)
+    room = pick_call(list_calls(dev, 0, http), room)
+    got = [h for h in helper_credentials(dev, room, [label], http) if str(h.get("label")) == label]
+    if not got:
+        raise DeviceError("helper credential incomplete", 502)
+    h = got[0]
+    t = time.time() if now is None else now
+    exp = ts(h.get("expires_at")) or t + 3600.0
+    try:
+        path = vmulti.write_helper(label, str(h["url"]), str(h["token"]), room, exp - t,
+                                   owner_session="", label=label, agent=str(h.get("agent") or ""),
+                                   now=t)
+    except (ValueError, OSError) as e:
+        raise DeviceError(f"helper credential not stored: {type(e).__name__}", 0) from None
+    return {"agent": label, "room": room, "path": str(path), "expires_at": exp}
 
 
 def ts(v: object) -> float:

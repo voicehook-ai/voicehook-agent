@@ -377,11 +377,13 @@ def _helper_entries() -> list[tuple[Path, dict]]:
 
 
 def write_helper(name: str, url: str, token: str, room: str, expires_in: float | None, *,
-                 owner_session: str | None = None, label: str = "",
+                 owner_session: str | None = None, label: str = "", agent: str = "",
                  now: float | None = None) -> Path:
     """helpers/<key>.json (0600, dir 0700, atomic): the credential of ONE helper session.
     owner_session (default: the calling agent session, '' outside one) binds it to that
-    session; another entry bound to the same session is removed. ValueError on bad input."""
+    session; another entry bound to the same session is removed. agent = the name the server
+    bound the credential to for ask (field `agent` of the helpers answer, server #1235), stored
+    only when given. ValueError on bad input."""
     key = helper_key(name)
     if not key:
         raise ValueError("helper-import: no name (pass --as <name>)")
@@ -399,6 +401,9 @@ def write_helper(name: str, url: str, token: str, room: str, expires_in: float |
     data = {"helper": key, "url": url, "token": token.strip(), "room": str(room or ""),
             "label": str(label or "")[:MACHINE_LABEL_MAX], "expires_at": int(t + max(0.0, ttl)),
             "owner_pid": 0, "owner_session": owner, "written_at": int(t)}
+    bound = " ".join(str(agent or "").split())[:MACHINE_LABEL_MAX]
+    if bound:
+        data["agent"] = bound
     vact._private_dir(vact.state_root())
     vact._private_dir(helpers_dir())
     path = helpers_dir() / f"{key}.json"
