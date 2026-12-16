@@ -5023,6 +5023,79 @@ def _run_notify_new(args) -> int:
     return 0 if out["ok"] else 1
 
 
+def _run_call_new(args) -> int:
+    """`call-me --new-call | --room ROOM --reason R [--message M] [--join --name N --model M]` (Ravi 16.12.:
+    start a call and bring the human in with one command, nobody needs to be in the room first).
+    POST /api/agent/call_me (Bearer = owner agent key): without room the server creates a new call of
+    that account, phones the account's confirmed number into it (Delta picks up and listens) and
+    returns room + operator_invite_url once they answer. With --join this command then joins that
+    call and stays (same as `join '<operator_invite_url>' --keep-alive --idle-timeout 0 --json`).
+    Never prints the key; the number never leaves the server."""
+    base = (args.base or os.environ.get("VOICEHOOK_API_BASE") or "https://voicehook.ai").rstrip("/")
+    key = vagentkey.for_base(vagentkey.get(), base)
+    if not key:
+        print(json.dumps({"ok": False, "type": "error", "error": "agent_key_missing",
+                          "detail": f"{vagentkey.ENV} not set or the host is not trusted"}), flush=True)
+        return 2
+    if args.join:
+        missing = _missing_self_report(args.name, args.model)
+        if missing:
+            print(f"{SELF_REPORT_ERROR}\n(fehlt: {', '.join(missing)})", file=sys.stderr)
+            return 2
+    try:
+        req = phone_request("call_me", args.reason, args.message)   # same checks as in a call
+    except ValueError as e:
+        print(json.dumps({"ok": False, "type": "error", "error": "invalid_value", "detail": str(e)}),
+              flush=True)
+        return 2
+    body_out = {"reason": req["reason"]}
+    if req.get("message"):
+        body_out["message"] = req["message"]
+    if args.room:
+        body_out["room"] = args.room
+    headers = {"user-agent": _USER_AGENT, "x-vh-cli": _VERSION, **vagentkey.headers(key)}
+    print("[info] phoning the account's confirmed number; returns when they pick up", file=sys.stderr,
+          flush=True)
+    try:
+        r = httpx.post(f"{base}/api/agent/call_me", json=body_out, headers=headers,
+                       timeout=PHONE_HTTP_TIMEOUT_S["call_me"])
+    except httpx.HTTPError as e:
+        print(json.dumps({"ok": False, "type": "error", "error": "network",
+                          "detail": vagentkey.redact(str(e), key)}), flush=True)
+        return 1
+    try:
+        body = r.json()
+    except ValueError:
+        body = {}
+    if r.status_code >= 400 or not isinstance(body, dict):
+        b = body if isinstance(body, dict) else {}
+        err = {404: "not_allowed", 422: "invalid_value", 429: "rate_limited"}.get(r.status_code, "http_error")
+        detail = str(b.get("detail") or (r.text or "")[:200])
+        if r.status_code == 404:
+            detail = (f"refused: needs a valid {vagentkey.ENV} of the account"
+                      + (" that created this room" if args.room else "")
+                      + " (and a server that has POST /api/agent/call_me)")
+        print(json.dumps({"ok": False, "type": "error", "status": r.status_code, "error": err,
+                          "detail": vagentkey.redact(detail, key)}), flush=True)
+        return 1
+    out = {"ok": body.get("status") == "answered", "type": "call_me", **body}
+    url = body.get("operator_invite_url")
+    if out["ok"] and url and not args.join:
+        out["hint"] = ("They picked up and are live in the call. Join now and stay: voicehook-agent join "
+                       "'<operator_invite_url>' --name <Name> --model <Model> --keep-alive --idle-timeout 0 --json")
+    print(json.dumps(out, ensure_ascii=False), flush=True)
+    if not out["ok"]:
+        return 1
+    if args.join:
+        if not url:   # --room: the caller has its own operator_invite_url from create_call
+            print("[error] --join needs the invite of the call: use --new-call, or join your "
+                  "create_call operator_invite_url yourself", file=sys.stderr, flush=True)
+            return 1
+        main(["join", url, "--name", args.name, "--model", args.model, "--keep-alive",
+              "--idle-timeout", "0", "--json"])
+    return 0
+
+
 def _run_notify(args, *, client=None, new=None, has_join=None) -> int:
     """`notify-me` without --new-call. With a running join: ask it (in the call, or while it waits
     for the human: the SMS then goes into that room). Without any join and with the owner agent key:
@@ -6463,6 +6536,22 @@ def main(argv: list[str] | None = None) -> None:
                           help="why: done, blocked or decision")
         p_ph.add_argument("--message", default=None, metavar="TEXT",
                           help=f"optional short text, max {PHONE_MESSAGE_MAX[kind]} chars")
+        if kind == "call_me":
+            p_ph.add_argument("--new-call", action="store_true", default=False,
+                              help="no call yet: the server creates a NEW call for the account of "
+                              "VOICEHOOK_AGENT_KEY and phones its confirmed number into it; whoever "
+                              "picks up is live with Delta. Returns room + operator_invite_url")
+            p_ph.add_argument("--room", default=None, metavar="ROOM",
+                              help="instead of --new-call: a call this key's account created with "
+                              "create_call, nobody in it yet")
+            p_ph.add_argument("--join", action="store_true", default=False,
+                              help="with --new-call: join the call right after they pick up and stay "
+                              "(needs --name and --model)")
+            p_ph.add_argument("--name", default=None, help="with --join: your name in the call")
+            p_ph.add_argument("--model", default=None, help="with --join: your model")
+            p_ph.add_argument("--base", default=None, metavar="URL",
+                              help="with --new-call/--room: server base (default $VOICEHOOK_API_BASE or "
+                              "https://voicehook.ai)")
         if kind == "notify_me":
             p_ph.add_argument("--new-call", action="store_true", default=False,
                               help="no call yet (you worked alone and need the human): the server "
@@ -6570,6 +6659,8 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(_run_roster(args))
     if args.cmd == "notify-me" and getattr(args, "new_call", False):
         sys.exit(_run_notify_new(args))
+    if args.cmd == "call-me" and (getattr(args, "new_call", False) or getattr(args, "room", None)):
+        sys.exit(_run_call_new(args))
     if args.cmd == "self-update":
         sys.exit(_run_self_update(args.dry_run))
     if args.cmd == "doctor":
