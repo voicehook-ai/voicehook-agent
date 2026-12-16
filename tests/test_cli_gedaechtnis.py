@@ -677,3 +677,31 @@ def test_helper_without_agent_sends_session_name_and_old_server_hint(monkeypatch
     assert seen[-1] == {"text": "12", "from": "Gina"}
     o = json.loads(out)
     assert rc == 1 and o["hint"] == vask.OLD_SERVER_HELPER
+
+
+def test_ask_question_never_on_disk_and_lost_after_restart(tmp_path):
+    """Bruno #230: ask is VOLATILE like transcript. The spool file keeps ask_id, sender and expiry,
+    never the question; next still gets it from memory; after a join restart the stub is marked lost."""
+    import asyncio
+
+    question = "Wie hoch ist der Umsatz PLATZHALTER-FRAGE-42?"
+
+    async def run():
+        q = vspool.SpoolQueue(tmp_path, armed=True)
+        q.put_nowait(vask.event({"type": "ask", "ask_id": "ask_abc123", "from": "Gina", "question": question,
+                                 "from_via": "helper", "from_verified": True, "expires_in": 60}))
+        await asyncio.sleep(0)
+        disk = (tmp_path / vspool.EVENTS_NAME).read_text()
+        assert "PLATZHALTER-FRAGE-42" not in disk and '"volatile": true' in disk and "ask_abc123" in disk
+        ev = await q.get(0)
+        assert ev["question"] == question and ev["from"] == "Gina"
+        q.put_nowait(vask.event({"type": "ask", "ask_id": "ask_def456", "from": "Gina", "question": question}))
+        await asyncio.sleep(0)
+        q._compact()
+        assert "PLATZHALTER-FRAGE-42" not in (tmp_path / vspool.EVENTS_NAME).read_text()
+        q2 = vspool.SpoolQueue(tmp_path)
+        assert q2.resume() == 1
+        ev2 = await q2.get(0)
+        assert ev2["type"] == "ask" and ev2["ask_id"] == "ask_def456" and ev2["lost"] is True
+        assert ev2["question"] == "" and ev2["hint"] == vspool.ASK_LOST_HINT
+    asyncio.run(run())
