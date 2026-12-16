@@ -13,6 +13,12 @@ from voicehook_agent import wissen as w
 OWN, OTHER = "own-room", "foreign-room"
 
 
+@pytest.fixture(autouse=True)
+def _no_local_transcripts(tmp_path, monkeypatch):
+    """15.12. Art transkript: never the runner's own ~/.claude (tests/test_wissen_transkript.py)."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-leer"))
+
+
 @pytest.fixture
 def root():
     r = vact.state_root()

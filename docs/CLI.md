@@ -1024,7 +1024,7 @@ The room is kept per call in `~/.voicehook/wissen-own-rooms.json` (0600). As a g
 else's call, in an unproven call or for an entry without a room (written by an older CLI) nothing
 is sent: it is listed as `aussortiert: fremder Call` and counted (`fremder_call`).
 
-`thema` = `<project> · <session>`. Never sent: transcripts, file contents, code, paths, tool lines,
+`thema` = `<project> · <session>`. Never sent: raw transcripts, file contents, code, paths, tool lines,
 keys. A text with a secret pattern (the CLI's own `scrub`) stays on the machine and is listed as
 refused. Goals and Kanban cards are not sent (they are on the server already).
 
@@ -1046,6 +1046,44 @@ voicehook-agent wissen forget                              # delete this machine
 - **Key:** the device token of `connect`, else `VOICEHOOK_AGENT_KEY` (trusted host only). Entries
   belong to that key's source on the server (`wissen forget` deletes exactly those). Kennungen are
   `vha.<typ>.<hash>`: deterministic per machine, session and line, so a second run updates.
+
+**Kind `transkript` (opt-in, default off).** Only when the owner switches `transkripte` on in the
+settings of the Gedächtnis page (`GET /api/wissen/einstellungen`: `einstellungen.transkripte` true AND
+`arten_frei` true, server voicehook-v4 #1236; a field missing, off or the request failing: nothing is
+sent, the output says `Transkripte: aus`):
+
+- Source: the local Claude Code transcripts of the own OS user (`$CLAUDE_CONFIG_DIR` or `~/.claude`,
+  `projects/*/<session>.jsonl`, file owned by the user), main sessions only by the rules of the Session
+  Watcher's list (subagents under `<session>/subagents/` and `isSidechain` lines never), written in the
+  last 7 days, days inside that window only. `VOICEHOOK_WATCH_NEVER` applies.
+- Optional block list `VOICEHOOK_TRANSKRIPT_NEVER` (comma separated, case-insensitive substrings of the
+  project folder, project or session name). Without it no session is blocked. Blocked sessions are
+  counted, never silent: `ausgelassen: {gesperrt: n}` (`watch_never` for `VOICEHOOK_WATCH_NEVER`).
+- Content, no raw transcript: the human's texts (user messages with text; no tool results, meta lines,
+  compact summaries (`isCompactSummary` / `isVisibleInTranscriptOnly`, counted as `ausgelassen: {kompakt: n}`),
+  hook messages (`Stop hook feedback`, `PreToolUse` ...)) and the agent's visible text blocks (no tool calls,
+  no thinking). Wrappers are removed with their content and counted per tag: `system-reminder`,
+  `command-*`, `local-command-*`, `bash-input` / `bash-stdout` / `bash-stderr`, `task-notification`,
+  `cross-session-message`, `agent-message`, `artifact-*`, hook context. A pasted block (`pasted_content`)
+  is removed completely and replaced by `[eingefügt, nicht übernommen]` (`eingefuegt_entfernt: n`).
+  Each message is cleaned first (`scrub.py`: token prefixes also URL-encoded or broken over a line,
+  Authorization / Bearer / Basic, `curl -u`, PEM blocks, keys in URLs and query names, Slack / Discord
+  webhooks, Telegram bot tokens, `NAME=value` / headers / CamelCase / escaped JSON with KEY, TOKEN,
+  SECRET, PASS, PW, PWD, PASSPHRASE, AUTH, COOKIE, CREDENTIAL in the name, "Passwort ist ...", JWT,
+  UUIDs, hex from 32, random-looking strings from 20 characters, and last whatever the server's second
+  line for transcripts would refuse), every hit becomes `[entfernt]`. **A protective layer, not a
+  guarantee:** a password in plain text without a context word and without a random shape ("my old one
+  was Sonne2026") is not found. Lines
+  `HH:MM Mensch: ...` / `HH:MM Agent: ...`, at most 2000 characters each (cut lines are counted; a line over the room of a part is split, never cut there).
+- One entry per session and day: `thema` `<project> · <session> · <YYYY-MM-DD>`, `herkunft`
+  `claude-code:<project>/<session>`, split into parts like every entry. Only changed days are sent; a
+  transcript file that did not change since its last complete send is not read again.
+  Line breaks stay (one line per message); a part holds whole lines.
+- The server cleans `transkript` entries once more (#1236) and answers `bereinigt` (count of its
+  replacements); `wissen sync` and the log line show it.
+- Output and log line: numbers only (sessions, entries, lines, cut lines, replacements per pattern,
+  `ausgelassen`). `scripts/messung_transkripte.py` prints the same numbers for the local transcripts
+  without sending anything.
 
 **Was der Wissens-Sync speichert.** Speicherort: Server voicehook.ai, im Konto des Inhabers, in einer eigenen Datenbank; durchsuchbar nur von Delta im eigenen Konto. Löschweg: `voicehook-agent wissen forget` löscht alle Einträge dieses Rechners bzw. Schlüssels; eine Kontolöschung räumt sie mit. Aufbewahrung: Eine Server-Frist gibt es nicht. Die Einträge bleiben bis `wissen forget` oder Kontolöschung; Status wird überschrieben, erledigte Teile werden gelöscht (Textteile eines geteilten Eintrags, die nicht mehr gebraucht werden; erledigte Aufgaben bleiben als „Erledigt“ stehen). Beim ersten automatischen Lauf je Installation meldet die CLI das einmal auf stderr und im Watcher-Log (Merker `~/.voicehook/wissen-hinweis.json`, 0600): was ins Wissen geht, Abschalten mit `VOICEHOOK_WISSEN_SYNC_MIN=0`, Löschen mit `voicehook-agent wissen forget`.
 

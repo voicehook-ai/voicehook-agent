@@ -20,6 +20,12 @@ DEV_TOKEN = "vhdv_" + "t" * 3 + "-gedaechtnis"   # zerlegt, kein echter Schlüss
 RELAY_TOKEN = "relay" + "." + "x" * 8
 
 
+@pytest.fixture(autouse=True)
+def _no_local_transcripts(tmp_path, monkeypatch):
+    """15.12. Art transkript: never the runner's own ~/.claude (a local session would add a settings GET)."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-leer"))
+
+
 def _run(argv, capsys):
     with pytest.raises(SystemExit) as e:
         cli.main(argv)
