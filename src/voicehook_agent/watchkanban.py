@@ -33,7 +33,10 @@ CURSOR_NAME = "watch-kanban.json"
 MAX_ORDERS_PER_TICK = 5
 WORDING_MAX = 1500          # server limit of a wording (422 above)
 TITLE_MAX = 80
+POINT_MAX = 200             # server limit of a point
 READ_MAX = 4 << 20          # bytes of a transcript read per tick
+OLDER_S = 86400.0           # an order read later than this gets no card of its own (Oliver 17.12.)
+OLDER_TITLE = "Ältere Sätze von dir"   # it goes as a dated point to this one card per session
 BACKFILL_S = 43200.0        # first sight of a session: only orders of the last 12 h
 CURSOR_KEEP = 40
 OPEN_CARDS_MAX = 25
@@ -93,6 +96,30 @@ def card_nr(out: dict) -> int | None:
         if isinstance(src, dict) and isinstance(src.get("nr"), int) and not isinstance(src["nr"], bool):
             return src["nr"]
     return None
+
+
+def older_point(text: str, at: float) -> str:
+    """One line of the collecting card: date and wording. A point holds POINT_MAX characters; a longer
+    sentence ends in "…" there and stays whole as the card's order wording."""
+    line = f"{datetime.fromtimestamp(at):%d.%m. %H:%M}: " + " ".join(vact.scrub(text).split())
+    return line if len(line) <= POINT_MAX else line[:POINT_MAX - 1].rsplit(" ", 1)[0] + "…"
+
+
+def add_older(rel: dict, label: str, nr: int | None, wording: str, at: float) -> tuple[int, int | None]:
+    """Put one old order on the session's collecting card `nr` (made when missing or closed) ->
+    (status, card). A wording that already is on an open card is not listed twice."""
+    point = {"from": label, "text": older_point(wording, at), "wording": wording}
+    if nr:
+        st, _out = call(rel, "POST", f"tasks/{nr}/points", point)
+        if st not in (404, 409):         # 404 / 409: that card is gone or closed, make a new one
+            return st, nr
+    st, out = call(rel, "POST", "tasks", {"from": label, "title": OLDER_TITLE, "wording": wording,
+                                          "assignee": label, "state": "beauftragt"})
+    new = card_nr(out) if st < 300 else None
+    if not new or out.get("result") == "same":
+        return st, None
+    st, _out = call(rel, "POST", f"tasks/{new}/points", point)
+    return st, new
 
 
 def is_open(card: dict) -> bool:
@@ -342,7 +369,7 @@ def read_orders(tp: str, off: int, since: float, first: bool,
             if len(orders) >= limit:
                 pending += 1
                 continue
-            orders.append({"text": text, "end": end})
+            orders.append({"text": text, "end": end, "at": t})
         if pending == 0:
             new_off = end
     return orders, new_off, pending

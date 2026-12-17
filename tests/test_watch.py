@@ -1681,3 +1681,63 @@ def test_duty_kanban_lists_skipped_messages_and_makes_no_card(monkeypatch, tmp_p
     assert "geheim" not in raw and (W.vact.state_root() / K.SKIPPED_NAME).stat().st_mode & 0o777 == 0o600
     assert [(e["label"], e["why"], e["text"]) for e in K.skipped_list()] == [
         ("Alpha", "message", "Kian: geheimer Stand")]
+
+
+# --- old sentences: one list instead of a card each (Oliver 17.12.) ---
+def _older_run(monkeypatch, tmp_path, *recs):
+    """A session seen before (cursor at 0, `since` weeks ago), so the 12 h limit of the first look is gone."""
+    kb = KB(monkeypatch)
+    tp = tmp_path / "s.jsonl"
+    tp.write_text("".join(_user(t, _iso(NOW - age)) for t, age in recs))
+    os.utime(tp, (NOW - 5, NOW - 5))
+    f = Fake(monkeypatch)
+    w, f.sessions = _kw(f, tp)
+    key = f.sessions[0]["key"]
+    K.save_cursor(key, {"tp": str(tp), "off": 0, "since": NOW - 60 * 86400, "card": None, "linked": [], "tries": {}}, NOW)
+    for _ in range(4):
+        w.tick()
+    return kb, key
+
+
+def test_sentences_older_than_24_hours_go_to_one_list(monkeypatch, tmp_path):
+    long = "Prüfe bitte " + "die Auswertung der Anzeigen " * 12
+    kb, key = _older_run(monkeypatch, tmp_path, ("Baue den alten Export fertig", 9 * 86400), (long, 3 * 86400),
+                         ("Baue die Kartenansicht fertig", 23 * 3600))
+    assert [c["title"] for c in kb.cards] == [K.OLDER_TITLE, "Baue die Kartenansicht fertig"]
+    pts = kb.cards[0]["points"]
+    assert pts[0] == f"{K.datetime.fromtimestamp(NOW - 9 * 86400):%d.%m. %H:%M}: Baue den alten Export fertig"
+    assert len(pts) == 2 and len(pts[1]) <= K.POINT_MAX and pts[1].endswith("…")
+    sent = [b for m, p, b in kb.calls if m == "POST" and p == "tasks/1/points"]
+    assert [b["wording"] for b in sent] == ["Baue den alten Export fertig", long.strip()]   # whole wording, uncut
+    cur = K.load_cursor(key)
+    assert cur["older"] == 1 and cur["card"] == 2      # the list is never the card the session works on
+
+
+def test_old_sentence_on_a_closed_list_starts_a_new_one(monkeypatch):
+    kb = KB(monkeypatch)
+    kb.fail = {"tasks/7/points": 409}
+    assert K.add_older({}, "Alpha", 7, "Baue den alten Export fertig", NOW) == (201, 1)
+    assert kb.cards[0]["title"] == K.OLDER_TITLE and len(kb.cards[0]["points"]) == 1
+
+
+def test_old_sentence_already_on_a_card_is_not_listed_twice(monkeypatch):
+    monkeypatch.setattr(K, "call", lambda *a, **k: (201, {"result": "same", "card": {"nr": 5}}))
+    assert K.add_older({}, "Alpha", None, "Baue den alten Export fertig", NOW) == (201, None)
+
+
+def test_server_error_keeps_the_old_sentence_for_the_next_tick(monkeypatch, tmp_path):
+    kb = KB(monkeypatch)
+    kb.fail = {"tasks": 503}
+    monkeypatch.setattr(K, "get_cards", lambda rel, label: (200, []))
+    tp = tmp_path / "s.jsonl"
+    tp.write_text(_user("Baue den alten Export fertig", _iso(NOW - 9 * 86400)))
+    os.utime(tp, (NOW - 5, NOW - 5))
+    f = Fake(monkeypatch)
+    w, f.sessions = _kw(f, tp)
+    key = f.sessions[0]["key"]
+    K.save_cursor(key, {"tp": str(tp), "off": 0, "since": 0, "card": None, "linked": [], "tries": {}}, NOW)
+    w.tick()
+    assert K.load_cursor(key)["off"] == 0
+    kb.fail = {}
+    w.tick()
+    assert [c["title"] for c in kb.cards] == [K.OLDER_TITLE]

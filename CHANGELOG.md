@@ -6,6 +6,7 @@ voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the vers
 ## Unreleased
 
 - **The Session Watcher makes cards only from the human's own words (Oliver 17.12.).** Messages of other sessions ("Kian an Nora: …", "Malik: …", names from the session labels of this machine), prompts with a leading `[tag]`, pasted text, SDK prompts and compaction summaries become no card and are never stored as his wording. Own words next to a paste stay an order, without the pasted part. `voicehook-agent watch --skipped [--json]` lists everything sorted out with its reason; in doubt a prompt stays an order.
+- **Old sentences no longer flood the board.** What is older than 24 hours when the watcher reads it becomes a dated line with its wording on one card per session, "Ältere Sätze von dir", instead of a card each. Nothing is dropped or deleted.
 
 ## 0.39.0
 

@@ -838,7 +838,9 @@ permission or an AskUserQuestion), plus "zuletzt aktiv". Sessions come from the 
   default from the first join on. `VOICEHOOK_WATCH=0` turns that off. By hand: `voicehook-agent watch [--interval 1|5|10|15] [--tokens-per-hour N]
   [--foreground]`. What became no Kanban card (messages of other sessions, pasted text, tags,
   automats, compaction) is listed with its reason by `voicehook-agent watch --skipped [--json]`;
-  the text is read from the local transcript, never stored a second time. Exactly one per machine (`~/.voicehook/watch.lock`, flock); a second start
+  the text is read from the local transcript, never stored a second time. A sentence that is older
+  than 24 hours when the watcher reads it (a resumed session, a backlog) gets no card of its own: it
+  goes with its date to one card per session, "Ältere Sätze von dir". Exactly one per machine (`~/.voicehook/watch.lock`, flock); a second start
   exits 0 quietly.
 * **Stop:** it ends itself when the call is over: no usable `relay.json`/helper credential
   (gone, expired, marked dead, owner gone) or 401/403/410 from the server. Checked every
