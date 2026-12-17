@@ -1236,6 +1236,8 @@ class _Control:
                  echo: relay.EchoSuppressor, idle_timeout: float,
                  no_human_timeout: float = NO_HUMAN_TIMEOUT,
                  data_channel: bool = False) -> None:
+        self.cards_wait: dict = {}      # cards_req -> future of the voicebot's answer (_publish_board)
+        self.cards_silent = False       # no answer yet from this server: do not wait for it
         self.slug = slug
         self.ident = ident
         self.say_tracker = say_tracker
@@ -2184,11 +2186,14 @@ async def _control_handler(ctl: _Control, req: dict) -> dict:
         room = await ctl.wait_room(10.0)
         if room is None:
             return {"ok": False, "error": "not connected to the room (yet)"}
-        data = json.dumps(board, ensure_ascii=False).encode("utf-8")
-        await room.local_participant.publish_data(data, reliable=True, topic="operator.status")
+        got = await _publish_board(ctl, room, board)
         ctl.clock.board(board=board)
         ctl.ledger.board("", board, own=True)
         out = {"ok": True, "type": "board", "board": board}
+        if isinstance(got.get("cards"), dict):
+            out["cards"] = got["cards"]
+        if got.get("refused"):
+            out["cards_refused"] = got["refused"]   # not an open card of yours: the line was treated as new
         if "goal" not in board and (h := vgoals.missing_hint(ctl.goals or [])):
             out["goal_hint"] = h   # 0.36.0: soft, never an error
         return out
@@ -2678,13 +2683,14 @@ async def _activity_loop(ctl: _Control, path: Path) -> None:
             pass
 
 
+CARDS_WAIT_S = 2.5   # `status` waits this long for the card numbers of its lines
 DECISION_TOPICS = ("operator.decision", "operator.helper_decision")
 # 0.36.1 (Nika 11.11., Review #192): topics only the worker (voicebot, LiveKit kind AGENT, server-
 # assigned) sends. From anyone else they would forge the owner's answer, a human turn, a stale
 # notice or the call end -> dropped, counted, shown without content.
 WORKER_ONLY_TOPICS = frozenset({
     *DECISION_TOPICS, "transcript", "call_end", "operator.revise", "operator.say_status",
-    "operator.status_request", "operator.helper_stale", "operator.helper_fresh",
+    "operator.status_request", "operator.helper_stale", "operator.helper_fresh", "operator.cards",
     "delta.chatsuche"})   # 0.38.0 chatsuche.py
 
 
@@ -3460,6 +3466,10 @@ async def _connect_and_listen(
                 _print_event(json_mode, "system",
                              f"({topic}) verworfen: Absender ist nicht der Worker (kind={k}, n={n})",
                              topic="_meta")
+            return
+        if topic == "operator.cards":
+            if ctl is not None and isinstance(payload, dict):
+                _on_cards(ctl, payload)
             return
         if topic == "transcript":
             role = payload.get("role", "?")
@@ -4441,6 +4451,60 @@ class _SeqAction(argparse.Action):
             setattr(ns, self.dest, list(getattr(ns, self.dest, None) or []) + [values])
 
 
+def status_cards(seq: list, board: dict, n_open: int, n_done: int) -> dict:
+    """Board field cards {doing, open[], done[]} from `--card N`: the Kanban card of the item it
+    follows (like --faq); open/done aligned with the board's lists, null = no card. {} without one."""
+    cur, count, got = ("doing", 0), {"open": 0, "done": 0}, {}
+    for dest, val in seq:
+        if dest == "doing":
+            cur = ("doing", 0)
+        elif dest in count:
+            cur = (dest, count[dest])
+            count[dest] += 1
+        elif dest == "card":
+            got[cur] = val
+    if not got:
+        return {}
+    cards: dict = {"doing": got.get(("doing", 0)), **{k: [None] * len(board.get(k) or []) for k in count}}
+    offset = {"open": len(cards["open"]) - n_open, "done": len(cards["done"]) - n_done}
+    for (kind, i), nr in got.items():
+        if kind != "doing":
+            cards[kind][offset[kind] + i] = nr
+    return cards
+
+
+async def _publish_board(ctl: _Control, room, board: dict) -> dict:
+    """Send the status board; ask the voicebot which Kanban card each line is on -> its answer
+    {cards, refused}, {} without one. Only an own agent asks. A server that does not know the
+    question never answers: after the first silence nobody waits again until an answer comes."""
+    async def send(b: dict) -> None:
+        await room.local_participant.publish_data(json.dumps(b, ensure_ascii=False).encode("utf-8"),
+                                                  reliable=True, topic="operator.status")
+    if ctl.owner_agent is not True:
+        await send(board)
+        return {}
+    req = secrets.token_hex(6)
+    fut = asyncio.get_running_loop().create_future()
+    ctl.cards_wait[req] = fut
+    try:
+        await send({**board, "cards_req": req})
+        if ctl.cards_silent:
+            return {}
+        return await asyncio.wait_for(fut, CARDS_WAIT_S)
+    except asyncio.TimeoutError:
+        ctl.cards_silent = True
+        return {}
+    finally:
+        ctl.cards_wait.pop(req, None)
+
+
+def _on_cards(ctl: _Control, payload: dict) -> None:
+    ctl.cards_silent = False
+    fut = ctl.cards_wait.get(str(payload.get("req")))
+    if fut is not None and not fut.done():
+        fut.set_result(payload)
+
+
 def status_meta(seq: list, board: dict, n_open: int, n_done: int, warn=None) -> dict:
     """Board field meta {doing: {context, faq}, open: [..], done: [..]} from the flag order:
     --context/--faq belong to the --doing/--open/--done before them (none yet: the doing
@@ -4827,6 +4891,9 @@ def _client_request(args) -> dict:
                 meta.setdefault("doing", {})["_expires_at"] = _expires_at
         if meta:  # 0.21.4: per item {context, faq}, hidden, for the voicebot
             board["meta"] = meta
+        cards = status_cards(getattr(args, "item_seq", None) or [], board, len(args.open or []), len(args.done or []))
+        if cards:
+            board["cards"] = cards
         items = [board.get("doing") or ""] + list(board.get("open") or []) + list(board.get("done") or [])
         for w in vplain.item_warnings([i for i in items if isinstance(i, str) and i.strip()]):
             warn(w)  # 0.21.5 Klartext, a warning: never refused while you work
@@ -6109,6 +6176,11 @@ def main(argv: list[str] | None = None) -> None:
                                f"--done, else TEXT), max {relay.ITEM_CONTEXT_MAX} chars: never shown, "
                                "the voicebot reads it. Board field meta {doing, open[], done[]} = "
                                "{context, faq[{q, a}]} per item")
+    p_status.add_argument("--card", action=_SeqAction, type=int, default=[], metavar="N",
+                          help="Kanban card of the item it follows (--doing/--open/--done, else TEXT). "
+                               "The answer of `status` names the card of every line (`cards`); send a "
+                               "reworded line with its number and that card gets the new text instead "
+                               "of a new card. Only your own open cards count (else `cards_refused`)")
     p_status.add_argument("-f", "--file", default=None, metavar="JSON",
                           help="board file {doing, open[], done[]}; flags add to it")
     p_status.add_argument("--waiting", default=None, metavar="TEXT",

@@ -3,6 +3,10 @@
 voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the version notes in
 [docs/CLI.md](docs/CLI.md).
 
+## Unreleased
+
+- **A reworded status line stays on its Kanban card (Oliver 17.12.).** `status` returns the card number of each line (`cards`), `status --doing "..." --card 14` sends it back; the card gets the new text instead of a new card. Needs the server change in voicehook-v4 #1289; older servers and older CLI versions work as before.
+
 ## 0.39.0
 
 - **Delta searches the chat index without an agent in the call (Bruno 11.12., draft C).** The caretaker daemon (`voicehook-agent caretaker`) runs a second long poll in its own thread: `POST /api/device/chatsuche/poll` `{capabilities: ["chatsuche"], wait: 25}` with the device token, answers each request with `POST /api/device/chatsuche/{id}` (server voicehook-v4 `chatsuche_allein.py`, switch `VOICEHOOK_DELTA_CHATSUCHE_ALLEIN`, default off). The capability is announced only while the program from `VOICEHOOK_CHATSUCHE_BIN` passes the stat check (checked before every poll and run); same area list and limits as the join path (`chatsuche.run`). The question travels only in request bodies; `~/.voicehook/chatsuche.log` gets status codes and counts. Server 404/403/401 -> back off 5 min.
