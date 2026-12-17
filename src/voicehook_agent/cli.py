@@ -6487,6 +6487,11 @@ def main(argv: list[str] | None = None) -> None:
                       "$VOICEHOOK_WATCH_TOKENS_PER_HOUR); used up or 0: fixed sentences without a model")
     p_wa.add_argument("--foreground", action="store_true", default=False,
                       help="run in this process instead of starting a detached one")
+    p_aoc = sub.add_parser(
+        "activity-ohne-call", help="0.40.0: send tool lines to the account also without a call (opt-in per "
+        "machine, default off; scrubbed, at most 1/min per session); --ordner limits it to sessions in these folders")
+    p_aoc.add_argument("op", choices=("on", "off", "status"))
+    p_aoc.add_argument("--ordner", action="append", default=[], help="only sessions whose working dir is inside DIR (repeatable)")
     p_co = sub.add_parser(
         "connect", help="0.34.0: connect this machine ONCE (approved in the browser by the "
         "logged-in account owner) so the Session Watcher is active in every call of yours without a "
@@ -6620,6 +6625,9 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(rc)
     if args.cmd == "helper-import":
         sys.exit(_run_helper_import(args))
+    if args.cmd == "activity-ohne-call":
+        from . import kontoactivity
+        sys.exit(kontoactivity.config_main([args.op] + [x for d in args.ordner for x in ("--ordner", d)]))
     if args.cmd == "connect":
         sys.exit(_run_connect(args))
     if args.cmd in ("caretaker", "watcher"):
