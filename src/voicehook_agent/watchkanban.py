@@ -22,7 +22,7 @@ import contextlib
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -101,7 +101,7 @@ def card_nr(out: dict) -> int | None:
 def older_point(text: str, at: float) -> str:
     """One line of the collecting card: date and wording. A point holds POINT_MAX characters; a longer
     sentence ends in "…" there and stays whole as the card's order wording."""
-    line = f"{datetime.fromtimestamp(at):%d.%m. %H:%M}: " + " ".join(vact.scrub(text).split())
+    line = f"{datetime.fromtimestamp(at, timezone.utc).astimezone():%d.%m. %H:%M}: " + " ".join(vact.scrub(text).split())
     return line if len(line) <= POINT_MAX else line[:POINT_MAX - 1].rsplit(" ", 1)[0] + "…"
 
 
