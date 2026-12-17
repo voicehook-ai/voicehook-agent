@@ -218,6 +218,13 @@ all): import again per session. `relay.dead` keeps the last 20 dead token hashes
 Over the relay there is no false "`--faq` is not sent" warning any more; a warning comes only
 when a pair really stays behind (the 4th of one item).
 
+`status --card N`: the Kanban card of the item it follows. The answer of `status` names the card
+of every line (`cards: {doing, open[], done[]}`, null = no card; only for the owner's own agent in
+the call, not over the local relay). Reword a line and send its number: the card gets the new text,
+title and number stay. Without the number a reworded line becomes a new card, as before. A number
+that is not an open card of yours, or used twice, comes back in `cards_refused` and the line is
+treated as new. A server that does not know this answers nothing: `status` then works as before.
+
 **Who sees call events (0.22.2, Oliver).** Mid-turn events and Stop hints that carry what the
 human said go only to the router: the session that owns the join, by session id AND agent
 process (session.json `owner_agent_pid` = the nearest `claude`/`codex`/`node` ancestor of the
