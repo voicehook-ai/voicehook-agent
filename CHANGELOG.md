@@ -3,6 +3,10 @@
 voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the version notes in
 [docs/CLI.md](docs/CLI.md).
 
+## Unreleased
+
+- **The Session Watcher makes cards only from the human's own words (Oliver 17.12.).** Messages of other sessions ("Kian an Nora: …", "Malik: …", names from the session labels of this machine), prompts with a leading `[tag]`, pasted text, SDK prompts and compaction summaries become no card and are never stored as his wording. Own words next to a paste stay an order, without the pasted part. `voicehook-agent watch --skipped [--json]` lists everything sorted out with its reason; in doubt a prompt stays an order.
+
 ## 0.39.0
 
 - **Delta searches the chat index without an agent in the call (Bruno 11.12., draft C).** The caretaker daemon (`voicehook-agent caretaker`) runs a second long poll in its own thread: `POST /api/device/chatsuche/poll` `{capabilities: ["chatsuche"], wait: 25}` with the device token, answers each request with `POST /api/device/chatsuche/{id}` (server voicehook-v4 `chatsuche_allein.py`, switch `VOICEHOOK_DELTA_CHATSUCHE_ALLEIN`, default off). The capability is announced only while the program from `VOICEHOOK_CHATSUCHE_BIN` passes the stat check (checked before every poll and run); same area list and limits as the join path (`chatsuche.run`). The question travels only in request bodies; `~/.voicehook/chatsuche.log` gets status codes and counts. Server 404/403/401 -> back off 5 min.

@@ -1610,3 +1610,74 @@ def test_duty_kanban_logs_skipped_with_reason(monkeypatch, tmp_path):
     logtxt = (W.vact.state_root() / W.LOG_NAME).read_text()
     assert "kanban label=Alpha skipped=1 why=automat" in logtxt
     assert "Fragen-Wächter" not in logtxt
+
+
+# --- only the human's own words become a card (Oliver 17.12.) ---
+LABELS = ["salesengine › 🎨 Kian · Head of Frontend", "salesengine › 🧭 Nora · Chief of Staff",
+          "salesengine › ↳ 💾 Jonas · Data Pipeline", "regel-kontrolle 6", "voicehook › Login bauen"]
+
+
+def _human(text, own="", **rec):
+    return K.human_text({**_user_rec(text), **rec}, text, K.session_names(LABELS, own))
+
+
+def test_session_names_from_labels():
+    assert K.session_names(LABELS) == {"kian", "nora", "jonas"}
+    assert K.session_names(LABELS, LABELS[1]) == {"kian", "jonas"}
+
+
+@pytest.mark.parametrize("text,why", [
+    ("Kian: #12 ist gemergt, bitte prüfen.", K.WHY_MESSAGE),
+    ("Von Nora: Auftrag für dich", K.WHY_MESSAGE),
+    ("Theo an Nora (cc Kian): Export läuft", K.WHY_MESSAGE),       # Theo runs on another machine
+    ("Kian → Jonas, nur gelesen: alles grün", K.WHY_MESSAGE),
+    ("[Takt 12:00] Stand bitte", K.WHY_TAG),
+    ('<pasted_content id="a">Kian: alles grün</pasted_content id="a">', K.WHY_PASTED),
+    ('<pasted_content id="a">ohne Ende', K.WHY_PASTED),
+])
+def test_foreign_text_is_no_order(text, why):
+    assert _human(text) == ("", why)
+
+
+@pytest.mark.parametrize("text", [
+    "bau bitte den Login-Knopf neu",
+    "Kian soll den Knopf rot machen, dann: deploy",     # about a session, not signed by it
+    "frag Nora: wann ist der Export fertig?",
+    "sag Kian, er soll an Nora übergeben",
+    "wichtig: der Export muss heute raus",
+    "ja, A",
+    "[Router] Oliver sagt: bitte den Build reparieren",
+])
+def test_human_order_is_kept(text):
+    assert _human(text) == (text, "")
+
+
+def test_own_session_name_is_an_address():
+    assert _human("Nora: bitte den Export starten", own=LABELS[1]) == ("Nora: bitte den Export starten", "")
+
+
+def test_own_words_next_to_a_paste_stay_without_the_paste():
+    text = 'schau dir das an\n<pasted_content id="a">Kian: geheim</pasted_content id="a">'
+    assert _human(text) == ("schau dir das an" + K.PASTE_LEFT_OUT, "")
+
+
+def test_record_fields_of_claude_code():
+    assert _human("Mach das bitte", promptSource="sdk") == ("", K.WHY_AUTOMAT)
+    assert _human("Mach das bitte", origin={"kind": "peer"}) == ("", K.WHY_AUTOMAT)
+    assert _human("Mach das bitte", isCompactSummary=True) == ("", K.WHY_COMPACTION)
+    assert _human("Mach das bitte", origin={"kind": "human"}, promptSource="typed") == ("Mach das bitte", "")
+
+
+def test_duty_kanban_lists_skipped_messages_and_makes_no_card(monkeypatch, tmp_path):
+    kb = KB(monkeypatch)
+    monkeypatch.setattr(K, "local_labels", lambda: LABELS)
+    tp = _tp(tmp_path, "Kian: geheimer Stand", "Baue die Kartenansicht fertig.")
+    f = Fake(monkeypatch)
+    w, f.sessions = _kw(f, tp)
+    w.tick()
+    posts = [b for m, p, b in kb.calls if m == "POST" and p == "tasks"]
+    assert [b["wording"] for b in posts] == ["Baue die Kartenansicht fertig."]
+    raw = (W.vact.state_root() / K.SKIPPED_NAME).read_text()
+    assert "geheim" not in raw and (W.vact.state_root() / K.SKIPPED_NAME).stat().st_mode & 0o777 == 0o600
+    assert [(e["label"], e["why"], e["text"]) for e in K.skipped_list()] == [
+        ("Alpha", "message", "Kian: geheimer Stand")]

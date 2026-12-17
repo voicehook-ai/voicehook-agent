@@ -1290,8 +1290,11 @@ class Watcher:
         card0 = cur.get("card")
         try:
             skipped: dict = {}
-            orders, new_off, pending = K.read_orders(s["tp"], int(cur.get("off") or 0),
-                                                     float(cur.get("since") or 0), first, stats=skipped)
+            left_out: list[dict] = []
+            orders, new_off, pending = K.read_orders(
+                s["tp"], int(cur.get("off") or 0), float(cur.get("since") or 0), first, stats=skipped,
+                names=K.session_names(K.local_labels(), label), skipped=left_out)
+            K.note_skipped(label, s["tp"], left_out, now)
             for why, n in skipped.items():   # Audit "Stille Caps" 10.11.: no order, visible with reason
                 log("kanban", label=label, skipped=n, why=why)
             if first or new_off != cur.get("off"):
