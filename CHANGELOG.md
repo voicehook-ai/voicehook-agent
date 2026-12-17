@@ -3,6 +3,10 @@
 voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the version notes in
 [docs/CLI.md](docs/CLI.md).
 
+## Unreleased
+
+- **Activity without a call reaches the account (Oliver 17.12.: "the paper shows what the agents do NOW, fed automatically").** When a tool line finds no join and no bridge session, the hook sends the same short text it would send to the bridge (description or basename, scrubbed; never commands, paths or output) to `POST /api/cli/activity` (voicehook-v4 `kanban_routes.cli_activity`) with the device token of `voicehook-agent connect` or `VOICEHOOK_AGENT_KEY`, `x-vh-agent` = the session name when known. At most once per 60 s per session (`~/.voicehook/konto-activity.json`, 0600, locked), via a detached child (line on stdin, never argv). Off with `VOICEHOOK_KONTO_ACTIVITY=0`. New module `kontoactivity.py`.
+
 ## 0.39.0
 
 - **Delta searches the chat index without an agent in the call (Bruno 11.12., draft C).** The caretaker daemon (`voicehook-agent caretaker`) runs a second long poll in its own thread: `POST /api/device/chatsuche/poll` `{capabilities: ["chatsuche"], wait: 25}` with the device token, answers each request with `POST /api/device/chatsuche/{id}` (server voicehook-v4 `chatsuche_allein.py`, switch `VOICEHOOK_DELTA_CHATSUCHE_ALLEIN`, default off). The capability is announced only while the program from `VOICEHOOK_CHATSUCHE_BIN` passes the stat check (checked before every poll and run); same area list and limits as the join path (`chatsuche.run`). The question travels only in request bodies; `~/.voicehook/chatsuche.log` gets status codes and counts. Server 404/403/401 -> back off 5 min.

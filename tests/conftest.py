@@ -33,6 +33,8 @@ def _private_state_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("VOICEHOOK_AUTO_HOOKS", "0")
     monkeypatch.delenv("VOICEHOOK_WATCH_CHILD", raising=False)
     monkeypatch.delenv("VOICEHOOK_SESSION_LABEL", raising=False)
+    # 0.40.0 kontoactivity.py: no line to the real account from a test (tests/test_konto_activity.py turns it on)
+    monkeypatch.setenv("VOICEHOOK_KONTO_ACTIVITY", "0")
 
 
 @pytest.fixture(autouse=True)
