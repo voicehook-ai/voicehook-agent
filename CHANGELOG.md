@@ -5,6 +5,7 @@ voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the vers
 
 ## Unreleased
 
+- **Answers without a call reach the agent (Oliver 18.12.).** `voicehook-agent posteingang on` (opt-in per machine, default off): an answer clicked on voicehook.ai/papier.html appears in the asking session with its next tool call or prompt, once, and is acknowledged after the session went on. Not for subagents and automatic runs. An idle session is not woken.
 - **Automatic runs are marked (Oliver 18.12.: "those are no Claude sessions").** The session list and the activity without a call carry `auto`: true for sessions started by `claude -p`, cron or timers (`entrypoint` sdk-*), false for interactive ones. Unknown start type: no field. A run continued by hand counts as interactive.
 
 ## 0.40.1

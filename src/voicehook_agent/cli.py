@@ -6492,6 +6492,11 @@ def main(argv: list[str] | None = None) -> None:
         "machine, default off; scrubbed, at most 1/min per session); --ordner limits it to sessions in these folders")
     p_aoc.add_argument("op", choices=("on", "off", "status"))
     p_aoc.add_argument("--ordner", action="append", default=[], help="only sessions whose working dir is inside DIR (repeatable)")
+    p_pe = sub.add_parser(
+        "posteingang", help="0.42.0: answers the human gives on voicehook.ai/papier.html without a call reach the "
+        "asking session by its name (opt-in per machine, default off); --ordner limits it to sessions in these folders")
+    p_pe.add_argument("op", choices=("on", "off", "status"))
+    p_pe.add_argument("--ordner", action="append", default=[], help="only sessions whose working dir is inside DIR (repeatable)")
     p_wa.add_argument("--skipped", action="store_true", default=False,
                       help="list the prompts that became no Kanban card, newest first, each with its "
                       "reason (message of another session, tag, pasted, automat, compaction); starts nothing")
@@ -6632,6 +6637,9 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "activity-ohne-call":
         from . import kontoactivity
         sys.exit(kontoactivity.config_main([args.op] + [x for d in args.ordner for x in ("--ordner", d)]))
+    if args.cmd == "posteingang":
+        from . import posteingang
+        sys.exit(posteingang.config_main([args.op] + [x for d in args.ordner for x in ("--ordner", d)]))
     if args.cmd == "connect":
         sys.exit(_run_connect(args))
     if args.cmd in ("caretaker", "watcher"):

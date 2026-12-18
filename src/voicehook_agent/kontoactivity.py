@@ -65,10 +65,10 @@ def config_path() -> Path:
     return vact.state_root() / CONFIG_NAME
 
 
-def load_config() -> dict:
+def load_config(path: Path | None = None) -> dict:
     """{"on": bool, "ordner": [abs dirs]}; missing/broken/not private -> off."""
     try:
-        p = config_path()
+        p = path or config_path()
         st = os.lstat(p)
         if st.st_mode & 0o022 or (hasattr(os, "getuid") and st.st_uid != os.getuid()):
             return {"on": False, "ordner": []}
@@ -81,10 +81,10 @@ def load_config() -> dict:
     return {"on": d.get("on") is True, "ordner": ordner}
 
 
-def save_config(on: bool, ordner: list[str] | None = None) -> dict:
+def save_config(on: bool, ordner: list[str] | None = None, path: Path | None = None) -> dict:
     cfg = {"on": bool(on), "ordner": [str(Path(o).expanduser().resolve()) for o in (ordner or [])]}
     vact._private_dir(vact.state_root())
-    vact._write_private(config_path(), json.dumps(cfg))
+    vact._write_private(path or config_path(), json.dumps(cfg))
     return cfg
 
 
