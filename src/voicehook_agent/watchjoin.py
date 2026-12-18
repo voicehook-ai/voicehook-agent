@@ -374,6 +374,44 @@ def related(c: dict, projects: set[str], labels: set[str], picked_on: set[str]) 
     return any(words & {w.lower() for w in lab.replace("-", " ").split() if len(w) >= 4} for lab in labels)
 
 
+def auto_of(entrypoint: object) -> bool | None:
+    """Start type of a Claude Code session: sdk-* (claude -p, cron, timers) -> True, cli -> False.
+    Anything else (other clients, missing) -> None: unknown, the server must not hide it."""
+    ep = entrypoint.strip().lower() if isinstance(entrypoint, str) else ""
+    return True if ep.startswith("sdk-") else False if ep == "cli" else None
+
+
+def transcript_auto(tp: str, lines: int = 80, tails: tuple[int, ...] = (65536, 4194304)) -> bool | None:
+    """Started automatically? Field `entrypoint` of the transcript entries, the newest one wins: a run
+    started by a timer and later continued by hand counts as interactive. Only this field is used.
+    A file whose last 4 MB hold no start type is never called automatic on the word of its first lines."""
+    def scan(rows) -> bool | None:
+        for line in rows:
+            if '"entrypoint"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(d, dict) and (a := auto_of(d.get("entrypoint"))) is not None:
+                return a
+        return None
+    if not tp:
+        return None
+    try:
+        with open(tp, "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            for tail in tails:
+                f.seek(max(0, size - tail))
+                got = scan(reversed(f.read().decode("utf-8", "replace").splitlines()))
+                if got is not None or size <= tail:
+                    return got
+            f.seek(0)
+            return False if scan(f.readline().decode("utf-8", "replace") for _ in range(lines)) is False else None
+    except OSError:
+        return None
+
+
 def transcript_cwd(tp: str, lines: int = 80) -> str:
     """Working directory a Claude Code transcript records (field `cwd` of its first lines),
     else ''. Only the directory path, never message content."""

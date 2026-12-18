@@ -74,7 +74,8 @@ class Lister:
         cwd = J.transcript_cwd(tp)
         e = {"key": key, "tp": tp, "label": J.label_for(stem, tp),
              "last": vnames.real_activity(tp) or m, "folder": vnames.clean(Path(cwd).name if cwd else ""),
-             "project": vnames.clean(vnames.project_of(vnames.latest_cwd(tp)))}
+             "project": vnames.clean(vnames.project_of(vnames.latest_cwd(tp))),
+             "auto": J.transcript_auto(tp)}
         self.cache[tp] = (m, e)
         return dict(e)
 
@@ -107,14 +108,22 @@ class Lister:
                 continue
             in_call = e["key"] in in_call_keys or tp in in_call_tps
             dup = next((i for i, x in enumerate(out) if x["name"] == name), None)
-            if dup is not None and (not in_call or out[dup]["in_call"]):
-                continue           # the newer one (or the one in the call) stays
+            if dup is not None:    # one name = one agent: only automatic when every session of that name is
+                if e["auto"] is False or out[dup].get("auto") is False:
+                    out[dup]["auto"] = e["auto"] = False
+                elif e["auto"] is None or "auto" not in out[dup]:
+                    out[dup].pop("auto", None)
+                    e["auto"] = None
+                if not in_call or out[dup]["in_call"]:
+                    continue       # the newer one (or the one in the call) stays
             sid = session_id_of(e["key"])
             ids[sid] = {"kind": "session", "key": e["key"], "tp": tp, "label": name}
             row = {"id": sid, "name": name, "topic": topic_for(e["key"], tp, name, e["folder"]),
                         "last_active": round(e["last"], 1), "parent": None, "parent_name": "",
                         "on": bool(picks.get(e["key"], in_call)), "in_call": in_call, "agent": "claude",
                         "project": e["project"]}
+            if e["auto"] is not None:   # unknown start type: no field, the server hides nothing for it
+                row["auto"] = e["auto"]
             if dup is None:
                 out.append(row)
             else:                  # the one in the call replaces the newer one, same place
