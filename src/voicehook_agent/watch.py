@@ -1290,8 +1290,11 @@ class Watcher:
         card0 = cur.get("card")
         try:
             skipped: dict = {}
-            orders, new_off, pending = K.read_orders(s["tp"], int(cur.get("off") or 0),
-                                                     float(cur.get("since") or 0), first, stats=skipped)
+            left_out: list[dict] = []
+            orders, new_off, pending = K.read_orders(
+                s["tp"], int(cur.get("off") or 0), float(cur.get("since") or 0), first, stats=skipped,
+                names=K.session_names(K.local_labels(), label), skipped=left_out)
+            K.note_skipped(label, s["tp"], left_out, now)
             for why, n in skipped.items():   # Audit "Stille Caps" 10.11.: no order, visible with reason
                 log("kanban", label=label, skipped=n, why=why)
             if first or new_off != cur.get("off"):
@@ -1307,7 +1310,21 @@ class Watcher:
                     wording, cut = K.fit_wording(o["text"])
                     if cut:
                         log("kanban", label=label, why="wording-cut")
-                    action, nr, title = self.classify_order(wording, cards, now)
+                    if o.get("at") is not None and now - o["at"] > K.OLDER_S:
+                        # backlog (17.12.: weeks-old sentences became 48 cards): one list, no model call
+                        st, older = K.add_older(rel, label, cur.get("older"), wording, o["at"])
+                        if older:
+                            cur["older"] = older
+                        if st >= 300 and st not in (400, 409, 422):
+                            self._kanban_status(st, now, label)
+                            break
+                        log("kanban", label=label, why="older" if st < 300 else "refused", card=older or 0, status=st)
+                        done += 1
+                        cur["off"] = o["end"]
+                        K.save_cursor(key, cur, now)
+                        continue
+                    action, nr, title = self.classify_order(
+                        wording, [c for c in cards if c.get("title") != K.OLDER_TITLE], now)
                     nr_out, st = None, 0
                     if action == "sub" and nr:
                         st, out = K.call(rel, "POST", f"tasks/{nr}/points",

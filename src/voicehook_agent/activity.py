@@ -762,6 +762,9 @@ def _handle(raw: str, phase: str, now: float | None) -> bool:
                 done = bridge_send(bridge_text(event), now) or done
                 if phase == "pre" and tid:
                     _remember_id(ids, tid)
+        if not done:  # 0.40.0: no join, no bridge -> the account still learns what this session does
+            from . import kontoactivity
+            kontoactivity.send(bridge_text(event), sess_key, now, cwd=event.get("cwd"))
         return done
     except Exception:  # noqa: BLE001 - a hook must never disturb Claude Code
         return False
@@ -1437,6 +1440,9 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # noqa: BLE001
             raw = ""
         return multisession.relay_post_main(raw)
+    if cmd == "konto-activity":  # 0.40.0: detached child of the hook, line on stdin
+        from . import kontoactivity
+        return kontoactivity.child_main()
     if cmd == "bridge-flush":
         try:
             delay = float(args[1]) if len(args) > 1 else 0.0

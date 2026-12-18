@@ -5,17 +5,24 @@ cards (or sub-points) on the owner's Kanban, the card the session works on is se
 `in_arbeit`, decisions the session created are linked to it. Server routes (activity relay,
 same bearer token): GET /tasks, POST /tasks, POST /tasks/{nr}/points|link|pick.
 
+Only the human's own words are an order (Oliver 17.12.: the board filled up with messages
+between agents, stored as his wording). What another session, a paste or an automat put into
+the prompt makes no card (`human_text`); it stays visible with its reason in
+`voicehook-agent watch --skipped`.
+
 Privacy: order text goes only to the local model command and to the owner's own Kanban
-(wording). Logs and errors carry labels, card numbers and counts, never text.
+(wording). Logs, errors and the skipped list carry labels, card numbers, counts and the place
+in the local transcript, never text.
 
 stdlib only; no import of watch.py (the watcher passes the model in).
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -26,7 +33,10 @@ CURSOR_NAME = "watch-kanban.json"
 MAX_ORDERS_PER_TICK = 5
 WORDING_MAX = 1500          # server limit of a wording (422 above)
 TITLE_MAX = 80
+POINT_MAX = 200             # server limit of a point
 READ_MAX = 4 << 20          # bytes of a transcript read per tick
+OLDER_S = 86400.0           # an order read later than this gets no card of its own (Oliver 17.12.)
+OLDER_TITLE = "Ältere Sätze von dir"   # it goes as a dated point to this one card per session
 BACKFILL_S = 43200.0        # first sight of a session: only orders of the last 12 h
 CURSOR_KEEP = 40
 OPEN_CARDS_MAX = 25
@@ -54,6 +64,11 @@ WHY_SYSTEM = "system"         # command / hook / reminder output (all other skip
 WHY_SHORT = "short"           # one word ("ja", "ok"): an answer, no order
 WHY_OLD = "old"               # older than the backfill window at first sight
 WHY_OVERSIZED = "oversized"   # one transcript line longer than READ_MAX: skipped, cursor moves on
+WHY_MESSAGE, WHY_PASTED, WHY_AUTOMAT, WHY_COMPACTION = "message", "pasted", "automat", "compaction"
+WHY_TAG = "tag"               # starts with a [tag]: tools and other sessions sign like that
+PASTE_LEFT_OUT = " [eingefügter Text ausgelassen]"   # visible on the card: there was more in the prompt
+SKIPPED_NAME = "kanban-skipped.jsonl"
+SKIPPED_MAX_BYTES = 256 * 1024
 WORDING_CUT_MARK = " […]"     # end of a wording cut to WORDING_MAX (visible on the card)
 
 
@@ -81,6 +96,30 @@ def card_nr(out: dict) -> int | None:
         if isinstance(src, dict) and isinstance(src.get("nr"), int) and not isinstance(src["nr"], bool):
             return src["nr"]
     return None
+
+
+def older_point(text: str, at: float) -> str:
+    """One line of the collecting card: date and wording. A point holds POINT_MAX characters; a longer
+    sentence ends in "…" there and stays whole as the card's order wording."""
+    line = f"{datetime.fromtimestamp(at, timezone.utc).astimezone():%d.%m. %H:%M}: " + " ".join(vact.scrub(text).split())
+    return line if len(line) <= POINT_MAX else line[:POINT_MAX - 1].rsplit(" ", 1)[0] + "…"
+
+
+def add_older(rel: dict, label: str, nr: int | None, wording: str, at: float) -> tuple[int, int | None]:
+    """Put one old order on the session's collecting card `nr` (made when missing or closed) ->
+    (status, card). A wording that already is on an open card is not listed twice."""
+    point = {"from": label, "text": older_point(wording, at), "wording": wording}
+    if nr:
+        st, _out = call(rel, "POST", f"tasks/{nr}/points", point)
+        if st not in (404, 409):         # 404 / 409: that card is gone or closed, make a new one
+            return st, nr
+    st, out = call(rel, "POST", "tasks", {"from": label, "title": OLDER_TITLE, "wording": wording,
+                                          "assignee": label, "state": "beauftragt"})
+    new = card_nr(out) if st < 300 else None
+    if not new or out.get("result") == "same":
+        return st, None
+    st, _out = call(rel, "POST", f"tasks/{new}/points", point)
+    return st, new
 
 
 def is_open(card: dict) -> bool:
@@ -122,6 +161,105 @@ def save_cursor(key: str, cur: dict, now: float) -> None:
 # --------------------------------------------------------------------------- #
 # transcript -> orders
 # --------------------------------------------------------------------------- #
+_PASTE = re.compile(r"<pasted_content\b[^>]*>.*?(?:</pasted_content[^>]*>|\Z)", re.DOTALL)
+_TAG = re.compile(r"\[([^\]\n]{2,80})\]")
+_WORD = r"[^\W\d_][\w.-]*"
+_FROM_TO = re.compile(rf"(?:von\s+|from\s+)?({_WORD})\s*(?:\([^)\n]*\)\s*)?(?:an|to|→|->)\s+({_WORD})", re.IGNORECASE)
+# Only the bare signature "Kian:", "Kian (nur gelesen):", "Von Kian:". "Kian soll …: …" is about Kian.
+_SIGNED = re.compile(rf"(?:von\s+|from\s+)?({_WORD})\s*(?:\([^)\n]*\)\s*)?:", re.IGNORECASE)
+HEAD_CHARS = 90               # a sender stands at the very start
+
+
+def session_names(labels: list[str], own: str = "") -> set[str]:
+    """Names other sessions sign with, from the session labels of this machine ("team › 🎨 Kian ·
+    Head of Frontend" -> "kian"). Without the session's own name: "Kian: …" typed into Kian's
+    session is the human addressing it."""
+    def name(label: str) -> str:
+        seg = re.split(r"\s*·\s*", str(label or "").rsplit("›", 1)[-1])[0]
+        w = re.sub(r"[^\w\s.-]", "", seg).strip().casefold()
+        return w if len(w) >= 3 and len(w.split()) == 1 else ""
+    return {n for n in map(name, labels) if n} - {name(own)}
+
+
+def local_labels() -> list[str]:
+    """Labels of all sessions in this machine's registry."""
+    try:
+        st = json.loads((vact.state_root() / "relay-state.json").read_text(encoding="utf-8"))
+        return [str(v["label"]) for v in st["sessions"].values() if isinstance(v, dict) and v.get("label")]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
+def human_text(d: dict, text: str, names: set[str] | frozenset = frozenset()) -> tuple[str, str]:
+    """(the human's own words, "") or ("", reason). Only what the record or the first words prove
+    is sorted out; in doubt it stays an order (no order of the human may get lost)."""
+    if d.get("isCompactSummary"):
+        return "", WHY_COMPACTION
+    origin = d.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else None
+    if d.get("promptSource") == "sdk" or kind not in (None, "human"):
+        return "", WHY_AUTOMAT
+    own = _PASTE.sub(" ", text).strip()
+    cut = own != text
+    if cut and len(own.split()) < 2:
+        return "", WHY_PASTED
+    m = _TAG.match(own)
+    if m and m.group(1).casefold() != "router":   # [Router] passes on the human's order
+        return "", WHY_TAG
+    head = re.sub(r"^\W+", "", own)[:HEAD_CHARS]
+    m = _FROM_TO.match(head)
+    if m and ":" in head and {m.group(1).casefold(), m.group(2).casefold()} & names:
+        return "", WHY_MESSAGE
+    m = _SIGNED.match(head)
+    if m and m.group(1).casefold() in names:
+        return "", WHY_MESSAGE
+    return own + PASTE_LEFT_OUT if cut else own, ""
+
+
+def note_skipped(label: str, tp: str, items: list[dict], now: float) -> None:
+    """Remember what was sorted out: reason and place in the transcript, never the text."""
+    if not items:
+        return
+    try:
+        path = vact.state_root() / SKIPPED_NAME
+        vact._private_dir(vact.state_root())
+        with contextlib.suppress(OSError):
+            if path.stat().st_size > SKIPPED_MAX_BYTES:
+                os.replace(path, path.with_name(SKIPPED_NAME + ".1"))
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            for i in items:
+                f.write(json.dumps({"at": i.get("at") or now, "label": label, "why": i["why"], "tp": tp,
+                                    "off": i["off"]}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def skipped_list(limit: int = 50) -> list[dict]:
+    """Newest first: {at, label, why, text}. The text is read from the local transcript on demand
+    ("" when that is gone)."""
+    root = vact.state_root()
+    lines: list[str] = []
+    for n in (SKIPPED_NAME + ".1", SKIPPED_NAME):
+        with contextlib.suppress(OSError):
+            lines += (root / n).read_text(encoding="utf-8").splitlines()
+    out = []
+    for line in reversed(lines[-limit:]):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        text = ""
+        try:
+            with open(e["tp"], "rb") as f:
+                f.seek(int(e["off"]))
+                text = order_text(json.loads(f.readline()))
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        out.append({"at": e.get("at"), "label": e.get("label"), "why": e.get("why"), "text": text})
+    return out
+
+
 def order_text(d: object, stats: dict | None = None) -> str:
     """The order text of one Claude Code transcript record, '' when it is not a user order
     (assistant, tool result, meta / sidechain message, system or hook output). `stats` counts
@@ -166,14 +304,17 @@ def _ts(d: dict) -> float | None:
 
 
 def read_orders(tp: str, off: int, since: float, first: bool,
-                limit: int = MAX_ORDERS_PER_TICK, stats: dict | None = None) -> tuple[list[dict], int, int]:
+                limit: int = MAX_ORDERS_PER_TICK, stats: dict | None = None,
+                names: set[str] | frozenset = frozenset(),
+                skipped: list[dict] | None = None) -> tuple[list[dict], int, int]:
     """([{text, end}], new offset, pending) from byte `off`. At most `limit` orders; the
     cursor stops after the last one returned, the rest counts as pending (next tick).
     first=True (no cursor yet): start at the last READ_MAX bytes. Orders older than `since`
     (first sight minus BACKFILL_S) are ignored. Only complete lines are consumed; a single line
     longer than READ_MAX is skipped (WHY_OVERSIZED) instead of stalling the cursor for good.
     `stats` counts what is no order, per reason (lines after the first pending order are not
-    counted: they are read again next tick)."""
+    counted: they are read again next tick). `names`: other sessions (session_names); what
+    human_text sorts out is added to `skipped` as {off, why, at}."""
     try:
         size = os.stat(tp).st_size
         with open(tp, "rb") as f:
@@ -193,6 +334,7 @@ def read_orders(tp: str, off: int, since: float, first: bool,
     pending = 0
     while pos < len(data):
         nl = data.find(b"\n", pos)
+        begin = start + pos
         if nl < 0:
             if pos == 0 and len(data) >= READ_MAX and pending == 0:
                 new_off = start + len(data)     # one line over READ_MAX: never complete in a read
@@ -214,6 +356,12 @@ def read_orders(tp: str, off: int, since: float, first: bool,
                 if t is not None and t < since:
                     text = ""
                     _count(why, WHY_OLD)
+            if text:
+                text, reason = human_text(d, text, names)
+                if reason:
+                    _count(why, reason)
+                    if pending == 0 and skipped is not None:
+                        skipped.append({"off": begin, "why": reason, "at": t})
         if pending == 0:                 # behind the cursor: read again next tick, count then
             for k, n in why.items():
                 _count(stats, k, n)
@@ -221,7 +369,7 @@ def read_orders(tp: str, off: int, since: float, first: bool,
             if len(orders) >= limit:
                 pending += 1
                 continue
-            orders.append({"text": text, "end": end})
+            orders.append({"text": text, "end": end, "at": t})
         if pending == 0:
             new_off = end
     return orders, new_off, pending
