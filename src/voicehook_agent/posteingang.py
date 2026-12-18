@@ -1,4 +1,4 @@
-"""Inbox of the account -> running session (0.42.0, Oliver 18.12.2026: an answer clicked in the paper reaches the agent).
+"""Inbox of the account -> running session (0.41.0: an answer clicked in the paper reaches the agent).
 
 The human answers a question on voicehook.ai/papier.html, without a call. The server puts a reference into the
 account's inbox (voicehook-v4 kanban_routes.cli_inbox); this module brings the answer into the session that has the
@@ -18,7 +18,7 @@ name of the asking agent, as `additionalContext` of its next PostToolUse or User
 * An idle session is NOT woken: it sees the answer with its next prompt or tool call.
 * One key for the whole account: the name is a filter, not a lock. Nothing here is private per agent. Two sessions
   with the same name share their answers, the first one acknowledges for both: names should be unique.
-* Who answered stands with every answer (Bruno 18.12.): guests may click normal cards in a call. Only `owner` counts
+* Who answered stands with every answer: guests may click normal cards in a call. Only `owner` counts
   as the word of the account's owner; guest, unknown or a server without the field never do.
 * At most SHOW_MAX answers per hook, the rest waits for the next one ("noch N"). The wording leaves the disk when it
   was shown, with `posteingang off`, and after STALE_S in files of ended sessions. The server keeps everything.
@@ -156,7 +156,7 @@ def text_for(entries: list[dict], more: int = 0) -> str:
 
 
 def _quoted(text: object, limit: int) -> str:
-    """As JSON string: quotes inside cannot end it, a question cannot pretend to contain an answer (Bruno 18.12.)."""
+    """As JSON string: quotes inside cannot end it, a question cannot pretend to contain an answer."""
     s = " ".join(str(text or "").split())
     return json.dumps(s if len(s) <= limit else s[:limit - 1] + "…", ensure_ascii=False)
 

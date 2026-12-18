@@ -1401,7 +1401,7 @@ def main(argv: list[str] | None = None) -> int:
             from . import midturn
             with _deadline(RELAY_HOOK_TIMEOUT):
                 out = midturn.merge(out, midturn.handle(raw))
-        if cmd in ("post-tool-use", "user-prompt-submit"):  # 0.42.0: answers given without a call (posteingang.py)
+        if cmd in ("post-tool-use", "user-prompt-submit"):  # 0.41.0: answers given without a call (posteingang.py)
             from . import midturn, posteingang
             with _deadline(RELAY_HOOK_TIMEOUT):
                 out = midturn.merge(out, posteingang.handle(raw, cmd))
@@ -1447,7 +1447,7 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "konto-activity":  # 0.40.0: detached child of the hook, line on stdin
         from . import kontoactivity
         return kontoactivity.child_main()
-    if cmd == "posteingang":  # 0.42.0: detached child of the hook, job on stdin
+    if cmd == "posteingang":  # 0.41.0: detached child of the hook, job on stdin
         from . import posteingang
         return posteingang.child_main()
     if cmd == "bridge-flush":

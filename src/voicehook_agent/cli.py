@@ -6493,7 +6493,7 @@ def main(argv: list[str] | None = None) -> None:
     p_aoc.add_argument("op", choices=("on", "off", "status"))
     p_aoc.add_argument("--ordner", action="append", default=[], help="only sessions whose working dir is inside DIR (repeatable)")
     p_pe = sub.add_parser(
-        "posteingang", help="0.42.0: answers the human gives on voicehook.ai/papier.html without a call reach the "
+        "posteingang", help="0.41.0: answers the human gives on voicehook.ai/papier.html without a call reach the "
         "asking session by its name (opt-in per machine, default off; session names should be unique, two with the "
         "same name share their answers); --ordner limits it to sessions in these folders")
     p_pe.add_argument("op", choices=("on", "off", "status"))

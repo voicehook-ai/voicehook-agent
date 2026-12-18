@@ -70,7 +70,7 @@ def test_session_list_carries_auto_and_hides_nothing(tmp_path, monkeypatch):
 def test_same_name_is_automatic_only_when_all_are(tmp_path, monkeypatch, new, old, want, in_call):
     a, b = _tp(tmp_path, "old", old), _tp(tmp_path, "new", new)
     os.utime(a, (time.time() - 100, time.time() - 100))
-    monkeypatch.setattr(J, "label_for", lambda stem, tp: "Ines")
+    monkeypatch.setattr(J, "label_for", lambda stem, tp: "Alfa")
     rows = W.Lister().build(tmp_path, time.time(), set(), {a} if in_call else set(), {})
     assert len(rows) == 1 and rows[0].get("auto") is want and rows[0]["in_call"] is in_call
     assert b
@@ -82,7 +82,7 @@ def _send(monkeypatch, event):
     monkeypatch.setattr(KA, "folder_ok", lambda cwd: True)
     monkeypatch.setattr(KA, "credential", lambda: ("https://example.invalid", "t"))
     monkeypatch.setattr(KA, "due", lambda s, t: True)
-    monkeypatch.setattr(KA, "label", lambda e: "Ines")
+    monkeypatch.setattr(KA, "label", lambda e: "Alfa")
     assert KA.send("Tests laufen", "s", spawn=got.append, event=event)
     return got[0]
 

@@ -1,4 +1,4 @@
-"""0.42.0 posteingang.py: an answer the human gave without a call reaches the session that asked, once,
+"""0.41.0 posteingang.py: an answer the human gave without a call reaches the session that asked, once,
 and is acknowledged only after the session went on."""
 import json
 import urllib.error
@@ -16,7 +16,7 @@ ASK = {"id": "d1", "question": "Soll  der Knopf\nblau sein?", "answer": "Nein,\n
 
 
 def entry(nr, did="d1", art="antwort"):
-    return {"id": nr, "art": art, "fuer": "vera", "bezug": {"decision": did}}
+    return {"id": nr, "art": art, "fuer": "alfa", "bezug": {"decision": did}}
 
 
 class Server:
@@ -59,7 +59,7 @@ class _Reply:
 def on(monkeypatch):
     monkeypatch.setenv("VOICEHOOK_POSTEINGANG", "1")
     monkeypatch.delenv("VOICEHOOK_AGENT_KEY", raising=False)
-    monkeypatch.setenv("VOICEHOOK_SESSION_LABEL", "Vera")
+    monkeypatch.setenv("VOICEHOOK_SESSION_LABEL", "Alfa")
     monkeypatch.setattr(K, "started_auto", lambda event: None)
     P.config_main(["on"])
     p = vact.state_root() / "device.json"
@@ -83,7 +83,7 @@ def test_off_by_default(monkeypatch, on):
 def test_answer_shown_once_and_acked_only_by_a_later_hook(on):
     srv, jobs = Server([entry(7)]), []
     assert P.handle(RAW, "post-tool-use", 1000.0, spawn=jobs.append) is None
-    assert jobs == [{"session": "s-1", "agent": "Vera", "ack": []}]
+    assert jobs == [{"session": "s-1", "agent": "Alfa", "ack": []}]
     assert P.fetch(jobs.pop(), srv) == 1
     out = P.handle(RAW, "user-prompt-submit", 1070.0, spawn=jobs.append)
     assert out["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
@@ -111,7 +111,7 @@ def test_failed_ack_is_sent_again(on):
 
 
 def test_wording_not_reachable_keeps_the_entry_for_the_next_round(on):
-    job = {"session": "s-1", "agent": "Vera", "ack": []}
+    job = {"session": "s-1", "agent": "Alfa", "ack": []}
     srv = Server([entry(7)], down=["/api/cli/decisions"])
     assert P.fetch(job, srv) == 0
     srv.down.clear()
@@ -120,7 +120,7 @@ def test_wording_not_reachable_keeps_the_entry_for_the_next_round(on):
 
 
 def test_entry_without_wording_is_announced_not_dropped(on):
-    P.fetch({"session": "s-1", "agent": "Vera"}, Server([entry(7, "weg"), entry(8, art="neu")]))
+    P.fetch({"session": "s-1", "agent": "Alfa"}, Server([entry(7, "weg"), entry(8, art="neu")]))
     text = shown(P.handle(RAW, "post-tool-use", 1000.0, spawn=lambda p: None))
     assert "Nr. 7" in text and "Nr. 8" in text and "papier.html?ansicht=entscheidungen" in text
 
@@ -160,10 +160,10 @@ def test_folder_limit(on, tmp_path):
 
 def test_key_only_in_the_header_and_state_private(on):
     srv = Server([entry(7)])
-    P.fetch({"session": "s-1", "agent": "Vera"}, srv)
+    P.fetch({"session": "s-1", "agent": "Alfa"}, srv)
     for _m, path, body, head in srv.calls:
         assert "vhdv_test" not in path + json.dumps(body)
-        assert head["Authorization"] == "Bearer vhdv_test" and head["X-vh-agent"] == "Vera"
+        assert head["Authorization"] == "Bearer vhdv_test" and head["X-vh-agent"] == "Alfa"
     p = P.state_path("s-1")
     assert p.stat().st_mode & 0o077 == 0 and "vhdv_test" not in p.read_text()
 
@@ -204,7 +204,7 @@ def test_broken_state_and_input_never_raise(on):
 
 def test_hook_prints_the_answer(on, monkeypatch, capsys):
     import io
-    P.fetch({"session": "s-1", "agent": "Vera"}, Server([entry(7)]))
+    P.fetch({"session": "s-1", "agent": "Alfa"}, Server([entry(7)]))
     monkeypatch.setattr(P, "_spawn", lambda payload: None)
     monkeypatch.setattr("sys.stdin", io.StringIO(RAW))
     assert vact.main(["post-tool-use"]) == 0
@@ -229,7 +229,7 @@ def test_question_cannot_fake_an_answer():
 
 
 def test_failed_start_of_the_fetch_never_costs_the_answer(on):
-    P.fetch({"session": "s-1", "agent": "Vera"}, Server([entry(7)]))
+    P.fetch({"session": "s-1", "agent": "Alfa"}, Server([entry(7)]))
 
     def boom(_payload):
         raise OSError("no process")
@@ -239,7 +239,7 @@ def test_failed_start_of_the_fetch_never_costs_the_answer(on):
 def test_many_answers_come_in_portions_and_none_is_lost(on):
     n = 12
     srv = Server([entry(i, f"d{i}") for i in range(1, n + 1)], [{**ASK, "id": f"d{i}", "answer": f"Wort{i}."} for i in range(1, n + 1)])
-    P.fetch({"session": "s-1", "agent": "Vera"}, srv)
+    P.fetch({"session": "s-1", "agent": "Alfa"}, srv)
     texts = [shown(P.handle(RAW, "post-tool-use", 1000.0 + i, spawn=lambda p: None)) for i in range(4)]
     assert [t.count("Antwort (") if t else 0 for t in texts] == [5, 5, 2, 0]
     assert "noch 7" in texts[0] and "noch 2" in texts[1] and "noch" not in texts[2].replace(P.RULE, "")
@@ -250,10 +250,10 @@ def test_wording_leaves_the_disk(on):
     import os
     import time
     for s in ("s-1", "alt"):
-        P.fetch({"session": s, "agent": "Vera"}, Server([entry(7)]))
+        P.fetch({"session": s, "agent": "Alfa"}, Server([entry(7)]))
     old = P.state_path("alt")
     os.utime(old, (time.time() - 8 * 86400,) * 2)
-    P.fetch({"session": "neu", "agent": "Vera"}, Server([]))
+    P.fetch({"session": "neu", "agent": "Alfa"}, Server([]))
     assert not old.exists() and "grün" in P.state_path("s-1").read_text()
     P.config_main(["off"])
     assert "grün" not in P.state_path("s-1").read_text()
@@ -266,7 +266,7 @@ def test_off_during_a_running_fetch_writes_no_wording(on):
         if req.full_url.endswith("/api/cli/decisions"):
             P.config_main(["off"])
         return srv(req, timeout)
-    assert P.fetch({"session": "s-1", "agent": "Vera"}, off_before_the_wording) == 0
+    assert P.fetch({"session": "s-1", "agent": "Alfa"}, off_before_the_wording) == 0
     assert "grün" not in P.state_path("s-1").read_text()
 
 
@@ -293,7 +293,7 @@ def test_revocation_names_the_question_as_a_quoted_string():
 
 
 def test_answer_taken_back_before_it_was_shown_replaces_the_waiting_line(on):
-    pay = {"session": "s-1", "agent": "Vera"}
+    pay = {"session": "s-1", "agent": "Alfa"}
     srv = Server([entry(7)])
     assert P.fetch(pay, srv) == 1 and "grün" in P.state_path("s-1").read_text()
     later = Server([entry(7), entry(8, art="widerruf")])
@@ -308,7 +308,7 @@ def test_answer_taken_back_before_it_was_shown_replaces_the_waiting_line(on):
 
 def test_changed_answer_shows_the_later_one_and_unknown_kinds_are_not_swallowed(on):
     srv = Server([entry(7), entry(9), entry(10, art="etwas-neues")], [{**ASK, "answer": "Doch blau."}])
-    assert P.fetch({"session": "s-1", "agent": "Vera"}, srv) == 3
+    assert P.fetch({"session": "s-1", "agent": "Alfa"}, srv) == 3
     texts = [b["text"] for b in json.loads(P.state_path("s-1").read_text())["bereit"]]
     assert all("Doch blau." in x for x in texts[:2]) and "Nr. 10" in texts[2]
     assert "gilt die spätere" in P.RULE
