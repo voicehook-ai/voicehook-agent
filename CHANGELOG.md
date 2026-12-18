@@ -3,6 +3,10 @@
 voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the version notes in
 [docs/CLI.md](docs/CLI.md).
 
+## Unreleased
+
+- **Automatic runs are marked (Oliver 18.12.: "those are no Claude sessions").** The session list and the activity without a call carry `auto`: true for sessions started by `claude -p`, cron or timers (`entrypoint` sdk-*), false for interactive ones. Unknown start type: no field. A run continued by hand counts as interactive.
+
 ## 0.40.1
 
 - **Activity without a call carries the right name.** 0.40.0 used the name the Session Watcher derived from the order, so the account showed an agent that does not exist ("voicehook Produkt" instead of Ines). Now it is the same label as in a call (`/rename` title first). Emoji in the name no longer make the request fail silently: an HTTP header carries latin-1 only, they are dropped.

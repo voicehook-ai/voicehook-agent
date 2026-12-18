@@ -170,6 +170,15 @@ def label(event: object) -> str:
         return ""
 
 
+def started_auto(event: object) -> bool | None:
+    """True for a run nobody sits at (`claude -p`, cron, timers), False for an interactive session, None
+    unknown (then no field is sent): the transcript's newest start type, else the hook's environment."""
+    from . import watchjoin
+    tp = event.get("transcript_path") if isinstance(event, dict) else None
+    got = watchjoin.transcript_auto(tp) if isinstance(tp, str) else None
+    return got if got is not None else watchjoin.auto_of(os.environ.get("CLAUDE_CODE_ENTRYPOINT"))
+
+
 def send(text: str, session: str, now: float | None = None, *, spawn=None, cwd: object = None,
          event: object = None) -> bool:
     """Hook side: queue one line for the account when due. True if a child was started. Never raises."""
@@ -180,7 +189,10 @@ def send(text: str, session: str, now: float | None = None, *, spawn=None, cwd: 
         t = time.time() if now is None else now
         if not due(session or "-", t):
             return False
-        (spawn or _spawn)({"text": text, "agent": label(event)})
+        payload = {"text": text, "agent": label(event)}
+        if (auto := started_auto(event)) is not None:
+            payload["auto"] = auto
+        (spawn or _spawn)(payload)
         return True
     except Exception:  # noqa: BLE001 - a hook must never disturb Claude Code
         return False
@@ -211,8 +223,11 @@ def post(payload: dict, http=None) -> int | None:
                "user-agent": "voicehook-agent-hook"}
     if payload.get("agent"):
         headers["x-vh-agent"] = str(payload["agent"])
+    body = {"text": payload["text"]}
+    if isinstance(payload.get("auto"), bool):
+        body["auto"] = payload["auto"]
     req = urllib.request.Request(f"{base}/api/cli/activity", method="POST",
-                                 data=json.dumps({"text": payload["text"]}, ensure_ascii=False).encode("utf-8"),
+                                 data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
                                  headers=headers)
     try:
         with (http or urllib.request.urlopen)(req, timeout=TIMEOUT_S) as r:

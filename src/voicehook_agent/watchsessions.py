@@ -74,7 +74,8 @@ class Lister:
         cwd = J.transcript_cwd(tp)
         e = {"key": key, "tp": tp, "label": J.label_for(stem, tp),
              "last": vnames.real_activity(tp) or m, "folder": vnames.clean(Path(cwd).name if cwd else ""),
-             "project": vnames.clean(vnames.project_of(vnames.latest_cwd(tp)))}
+             "project": vnames.clean(vnames.project_of(vnames.latest_cwd(tp))),
+             "auto": J.transcript_auto(tp)}
         self.cache[tp] = (m, e)
         return dict(e)
 
@@ -115,6 +116,8 @@ class Lister:
                         "last_active": round(e["last"], 1), "parent": None, "parent_name": "",
                         "on": bool(picks.get(e["key"], in_call)), "in_call": in_call, "agent": "claude",
                         "project": e["project"]}
+            if e["auto"] is not None:   # unknown start type: no field, the server hides nothing for it
+                row["auto"] = e["auto"]
             if dup is None:
                 out.append(row)
             else:                  # the one in the call replaces the newer one, same place
