@@ -37,6 +37,18 @@ def test_transcript_auto(tmp_path):
     assert J.transcript_auto("") is None and J.transcript_auto(str(tmp_path / "missing.jsonl")) is None
 
 
+def test_huge_last_line_never_turns_a_continued_run_automatic(tmp_path):
+    def big(name, *eps, size):
+        p = _tp(tmp_path, name, *eps)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "x", "t": "a" * size}) + "\n")
+        return p
+    assert J.transcript_auto(big("a", "sdk-cli", "cli", size=100_000)) is False
+    assert J.transcript_auto(big("b", "sdk-cli", size=100_000)) is True
+    assert J.transcript_auto(big("c", "sdk-cli", "cli", size=5_000_000)) is None    # unknown, never automatic
+    assert J.transcript_auto(big("d", "cli", size=5_000_000)) is False
+
+
 def test_transcript_auto_ignores_message_text(tmp_path):
     p = tmp_path / "t.jsonl"
     p.write_text(json.dumps({"type": "user", "message": {"content": '{"entrypoint": "sdk-cli"}'}}) + "\n", encoding="utf-8")
