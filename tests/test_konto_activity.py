@@ -96,3 +96,43 @@ def test_client_scrub_like_server():
     assert K.scrub("Mail an max@firma.de, ruf +49 170 1234567") == "Mail an [mail], ruf [tel]"
     assert K.scrub("https://x.de/a?token=abc") == "[url]"
     assert K.scrub("PR #1306 um 16:00") == "PR #1306 um 16:00"
+
+
+def test_name_is_the_rename_title_not_the_derived_one(tmp_path, monkeypatch):
+    """0.40.1: "voicehook Produkt" (derived by the watcher) appeared instead of Ines."""
+    from voicehook_agent import multisession, sessionnames
+    _device(tmp_path, monkeypatch)
+    monkeypatch.delenv("VOICEHOOK_SESSION_LABEL", raising=False)
+    tp = tmp_path / "t.jsonl"
+    tp.write_text(json.dumps({"type": "custom-title", "customTitle": "[R] ⚓ Ines · Head of Product"}, ensure_ascii=False) + "\n", encoding="utf-8")
+    ev = {**EV, "session_id": "sid-ines", "transcript_path": str(tp)}
+    sessionnames.store(multisession.session_hash("sid-ines"), 100.0, name="voicehook Produkt")
+    sent = []
+    monkeypatch.setattr(K, "_spawn", sent.append)
+    vact.pre_tool_use(json.dumps(ev), now=100.0)
+    assert [p["agent"] for p in sent] == ["[R] Ines · Head of Product"]
+
+
+def test_label_survives_a_real_http_header(tmp_path, monkeypatch):
+    import http.server
+    import threading
+    got = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append(self.headers["x-vh-agent"])
+            self.rfile.read(int(self.headers["content-length"]))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(K, "credential", lambda: (f"http://127.0.0.1:{srv.server_port}", "vhdv_test"))
+    monkeypatch.setenv("VOICEHOOK_SESSION_LABEL", "📣 Günther · Wachstum")
+    try:
+        assert K.post({"text": "Tests", "agent": K.label({})}) == 200
+        assert got == ["Günther · Wachstum"]
+    finally:
+        srv.shutdown()

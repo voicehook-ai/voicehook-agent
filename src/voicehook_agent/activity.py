@@ -764,7 +764,7 @@ def _handle(raw: str, phase: str, now: float | None) -> bool:
                     _remember_id(ids, tid)
         if not done:  # 0.40.0: no join, no bridge -> the account still learns what this session does
             from . import kontoactivity
-            kontoactivity.send(bridge_text(event), sess_key, now, cwd=event.get("cwd"))
+            kontoactivity.send(bridge_text(event), sess_key, now, cwd=event.get("cwd"), event=event)
         return done
     except Exception:  # noqa: BLE001 - a hook must never disturb Claude Code
         return False
