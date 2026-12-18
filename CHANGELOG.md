@@ -3,9 +3,11 @@
 voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the version notes in
 [docs/CLI.md](docs/CLI.md).
 
-## Unreleased
+## 0.40.0
 
 - **Activity without a call reaches the account (Oliver 17.12.: "the paper shows what the agents do NOW, fed automatically").** When a tool line finds no join and no bridge session, the hook sends the same short text it would send to the bridge (description or basename, scrubbed; never commands, paths or output) to `POST /api/cli/activity` (voicehook-v4 `kanban_routes.cli_activity`) with the device token of `voicehook-agent connect` or `VOICEHOOK_AGENT_KEY`, `x-vh-agent` = the session name when known. At most once per 60 s per session (`~/.voicehook/konto-activity.json`, 0600, locked), via a detached child (line on stdin, never argv). **Opt-in per machine, default OFF** (Bruno 17.12.: the tool description is free model text with paths, customer names and secret entries): `voicehook-agent activity-ohne-call on [--ordner DIR ...]` / `off` / `status` (`~/.voicehook/activity-ohne-call.json`). With `--ordner` only sessions whose working dir (hook `cwd`) is inside one of the folders send, so other projects' customer work on the same machine never reaches the voicehook account. Client-side the same scrub as the server: absolute paths, e-mails, phone numbers and URLs with a query become `[pfad]`/`[mail]`/`[tel]`/`[url]`. `VOICEHOOK_KONTO_ACTIVITY=0` switches it off even when opted in. New module `kontoactivity.py`.
+- **The Session Watcher makes cards only from the human's own words (Oliver 17.12.).** Messages of other sessions ("Kian an Nora: …", "Malik: …", names from the session labels of this machine), prompts with a leading `[tag]`, pasted text, SDK prompts and compaction summaries become no card and are never stored as his wording. Own words next to a paste stay an order, without the pasted part. `voicehook-agent watch --skipped [--json]` lists everything sorted out with its reason; in doubt a prompt stays an order.
+- **Old sentences no longer flood the board.** What is older than 24 hours when the watcher reads it becomes a dated line with its wording on one card per session, "Ältere Sätze von dir", instead of a card each. Nothing is dropped or deleted.
 
 ## 0.39.0
 

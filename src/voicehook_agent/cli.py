@@ -6492,6 +6492,10 @@ def main(argv: list[str] | None = None) -> None:
         "machine, default off; scrubbed, at most 1/min per session); --ordner limits it to sessions in these folders")
     p_aoc.add_argument("op", choices=("on", "off", "status"))
     p_aoc.add_argument("--ordner", action="append", default=[], help="only sessions whose working dir is inside DIR (repeatable)")
+    p_wa.add_argument("--skipped", action="store_true", default=False,
+                      help="list the prompts that became no Kanban card, newest first, each with its "
+                      "reason (message of another session, tag, pasted, automat, compaction); starts nothing")
+    p_wa.add_argument("--json", action="store_true", default=False, help="with --skipped: one JSON line each")
     p_co = sub.add_parser(
         "connect", help="0.34.0: connect this machine ONCE (approved in the browser by the "
         "logged-in account owner) so the Session Watcher is active in every call of yours without a "
@@ -6643,6 +6647,15 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(vcare.run_daemon())
         except KeyboardInterrupt:
             sys.exit(130)
+    if args.cmd == "watch" and args.skipped:
+        from . import watchkanban as vkanban
+        for e in vkanban.skipped_list():
+            if args.json:
+                print(json.dumps(e, ensure_ascii=False), flush=True)
+            else:
+                when = time.strftime("%d.%m. %H:%M", time.localtime(float(e["at"] or 0)))
+                print(f"{when}  {e['why']:<10}  {e['label']}: {' '.join(e['text'].split())[:160]}", flush=True)
+        sys.exit(0)
     if args.cmd == "watch":
         try:
             sys.exit(vwatch.main(args.interval, args.tokens_per_hour, args.foreground))
