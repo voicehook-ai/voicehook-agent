@@ -10,7 +10,7 @@ basename, through the secret scrubber; never commands, arguments, paths or outpu
     POST <VOICEHOOK_API>/api/cli/activity {"text"}      (voicehook-v4 kanban_routes.cli_activity)
 
 with the device token of `voicehook-agent connect` (~/.voicehook/device.json) or VOICEHOOK_AGENT_KEY,
-and `x-vh-agent: <session name>` when the watcher knows one. The server keeps it as a sign of life and as a
+and `x-vh-agent: <session name>` (label(), the same name as in a call). The server keeps it as a sign of life and as a
 history line on the agent's card in progress.
 
 * OPT-IN per machine, default OFF (Bruno 17.12., release condition): the tool description is free text of the
@@ -157,16 +157,21 @@ def due(session: str, now: float) -> bool:
         os.close(fd)
 
 
-def label(session: str) -> str:
+def label(event: object) -> str:
+    """Name of the session as everywhere else (multisession.session_label: $VOICEHOOK_SESSION_LABEL > /rename title >
+    derived name > ...), '' for the bare fallback. 0.40.1: 0.40.0 took the watcher's derived name first and showed
+    an agent that does not exist. An HTTP header carries latin-1 only: emoji and the like are dropped."""
     try:
-        from . import sessionnames as vnames
-        e = vnames.entry(session)
-        return vnames.clean(e.get("name") or "")
+        from . import multisession
+        s = multisession.session_label(event if isinstance(event, dict) else {})
+        s = " ".join(s.encode("latin-1", "ignore").decode("latin-1").split())
+        return "" if s == "Session" else s
     except Exception:  # noqa: BLE001
         return ""
 
 
-def send(text: str, session: str, now: float | None = None, *, spawn=None, cwd: object = None) -> bool:
+def send(text: str, session: str, now: float | None = None, *, spawn=None, cwd: object = None,
+         event: object = None) -> bool:
     """Hook side: queue one line for the account when due. True if a child was started. Never raises."""
     try:
         text = scrub(text)[:200]
@@ -175,7 +180,7 @@ def send(text: str, session: str, now: float | None = None, *, spawn=None, cwd: 
         t = time.time() if now is None else now
         if not due(session or "-", t):
             return False
-        (spawn or _spawn)({"text": text, "agent": label(session)})
+        (spawn or _spawn)({"text": text, "agent": label(event)})
         return True
     except Exception:  # noqa: BLE001 - a hook must never disturb Claude Code
         return False
