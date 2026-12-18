@@ -3,9 +3,10 @@
 voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the version notes in
 [docs/CLI.md](docs/CLI.md).
 
-## Unreleased
+## 0.41.0
 
-- **Automatic runs are marked (Oliver 18.12.: "those are no Claude sessions").** The session list and the activity without a call carry `auto`: true for sessions started by `claude -p`, cron or timers (`entrypoint` sdk-*), false for interactive ones. Unknown start type: no field. A run continued by hand counts as interactive.
+- **Answers without a call reach the agent.** `voicehook-agent posteingang on` (opt-in per machine, default off): an answer clicked on voicehook.ai/papier.html appears in the asking session with its next tool call or prompt, once, and is acknowledged after the session went on. Not for subagents and automatic runs. An idle session is not woken. Every answer says who gave it; only a click of the account owner counts as theirs, a guest never does. An answer taken back or changed later is reported to the session.
+- **Automatic runs are marked.** The session list and the activity without a call carry `auto`: true for sessions started by `claude -p`, cron or timers (`entrypoint` sdk-*), false for interactive ones. Unknown start type: no field. A run continued by hand counts as interactive.
 
 ## 0.40.1
 
@@ -45,7 +46,7 @@ voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the vers
   - The guiding stars come as their own `_meta` hint right after the share hint, once read; the join never waits for them (old server or slow net: no line). `decide --goal` with `--id`/`--delete` is refused (exit 2), never dropped. A flood of `vh.goals` pings becomes at most one read per second. The `status_due` hint asks "Welchem Leitstern dient dein Schritt? (--goal N, wenn es passt)" while the call has some.
   - A change (`vh.goals` ping in the room, no content) makes the join read them again; a real change is one `next` event `{type: "goals", goals, text}`.
 - No version bump in this PR: the release sets 0.36.0.
-## Unreleased
+## 0.41.0
 
 - **`notify-me` works when nobody is in the call (Oliver 08.12.: "the SMS is only needed when no call runs, and exactly that was blocked").** Before: `create_call` -> `join` waits for the human (HTTP 409) -> `notify-me` answered `not connected to the call (yet)`. Now (a) a join that is still waiting for the human texts the link into that very room with the owner agent key (`POST /api/agent/notify_me` with `room`, server voicehook-v4 #1117; the answer carries `before_join: true`), and (b) `notify-me` without any running join and with the key does what `--new-call` does: new call, SMS with the link. Without `VOICEHOOK_AGENT_KEY` the answer says to set the key instead of `not connected`; the server cannot know whose call it is. `call-me` is unchanged (a phone call needs the call). Needs server #1117 for (a); an older server answers (a) with a new call.
 

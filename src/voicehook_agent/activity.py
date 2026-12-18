@@ -1401,6 +1401,10 @@ def main(argv: list[str] | None = None) -> int:
             from . import midturn
             with _deadline(RELAY_HOOK_TIMEOUT):
                 out = midturn.merge(out, midturn.handle(raw))
+        if cmd in ("post-tool-use", "user-prompt-submit"):  # 0.41.0: answers given without a call (posteingang.py)
+            from . import midturn, posteingang
+            with _deadline(RELAY_HOOK_TIMEOUT):
+                out = midturn.merge(out, posteingang.handle(raw, cmd))
         if out and cmd in PRINT_COMMANDS:
             print(json.dumps(out, ensure_ascii=False), flush=True)
         # always 0. stdout: only 0.21.0 additionalContext (Post/Prompt/SessionStart) or, on
@@ -1443,6 +1447,9 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "konto-activity":  # 0.40.0: detached child of the hook, line on stdin
         from . import kontoactivity
         return kontoactivity.child_main()
+    if cmd == "posteingang":  # 0.41.0: detached child of the hook, job on stdin
+        from . import posteingang
+        return posteingang.child_main()
     if cmd == "bridge-flush":
         try:
             delay = float(args[1]) if len(args) > 1 else 0.0
