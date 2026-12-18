@@ -1,5 +1,6 @@
 """Start type of a session (`auto`): automatic runs are told apart from interactive ones by where they come from, not by name."""
 import json
+import os
 import time
 
 import pytest
@@ -49,6 +50,18 @@ def test_session_list_carries_auto_and_hides_nothing(tmp_path, monkeypatch):
     rows = {r["name"]: r for r in W.Lister().build(tmp_path, time.time(), set(), set(), {})}
     assert len(rows) == 3
     assert rows["name aaa"]["auto"] is True and rows["name bbb"]["auto"] is False and "auto" not in rows["name ccc"]
+
+
+@pytest.mark.parametrize("new,old,want", [("sdk-cli", "sdk-cli", True), ("sdk-cli", "cli", False), ("cli", "sdk-cli", False),
+                                          ("sdk-cli", None, None), (None, "sdk-cli", None), (None, "cli", False)])
+@pytest.mark.parametrize("in_call", [False, True])
+def test_same_name_is_automatic_only_when_all_are(tmp_path, monkeypatch, new, old, want, in_call):
+    a, b = _tp(tmp_path, "old", old), _tp(tmp_path, "new", new)
+    os.utime(a, (time.time() - 100, time.time() - 100))
+    monkeypatch.setattr(J, "label_for", lambda stem, tp: "Ines")
+    rows = W.Lister().build(tmp_path, time.time(), set(), {a} if in_call else set(), {})
+    assert len(rows) == 1 and rows[0].get("auto") is want and rows[0]["in_call"] is in_call
+    assert b
 
 
 def _send(monkeypatch, event):

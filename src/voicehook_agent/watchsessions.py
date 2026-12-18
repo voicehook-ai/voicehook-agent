@@ -108,8 +108,14 @@ class Lister:
                 continue
             in_call = e["key"] in in_call_keys or tp in in_call_tps
             dup = next((i for i, x in enumerate(out) if x["name"] == name), None)
-            if dup is not None and (not in_call or out[dup]["in_call"]):
-                continue           # the newer one (or the one in the call) stays
+            if dup is not None:    # one name = one agent: only automatic when every session of that name is
+                if e["auto"] is False or out[dup].get("auto") is False:
+                    out[dup]["auto"] = e["auto"] = False
+                elif e["auto"] is None or "auto" not in out[dup]:
+                    out[dup].pop("auto", None)
+                    e["auto"] = None
+                if not in_call or out[dup]["in_call"]:
+                    continue       # the newer one (or the one in the call) stays
             sid = session_id_of(e["key"])
             ids[sid] = {"kind": "session", "key": e["key"], "tp": tp, "label": name}
             row = {"id": sid, "name": name, "topic": topic_for(e["key"], tp, name, e["folder"]),
