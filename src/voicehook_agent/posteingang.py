@@ -13,6 +13,8 @@ name of the asking agent, as `additionalContext` of its next PostToolUse or User
 * Rate: one fetch per EVERY_S and session, GAP_S between two fetches of the machine (server: 300 per 10 min, account).
 * Not for subagents and not for automatic runs (`claude -p`, cron): they share the name and would take the answer
   away from the session the human means. Unknown start type counts as a session.
+* Known limit: if the hook's time runs out right after the state file was written, that answer is marked as shown but
+  never reached the session. It still stands in the paper (voicehook.ai/papier.html) and in GET /api/cli/decisions.
 * An idle session is NOT woken: it sees the answer with its next prompt or tool call.
 * One key for the whole account: the name is a filter, not a lock. Nothing here is private per agent. Two sessions
   with the same name share their answers, the first one acknowledges for both: names should be unique.
@@ -160,7 +162,7 @@ def _quoted(text: object, limit: int) -> str:
 
 def _when(ts: object) -> str:
     try:
-        return time.strftime("%d.%m.%Y %H:%M", time.localtime(float(ts)))  # type: ignore[arg-type]
+        return time.strftime("%d.%m.%Y %H:%M %Z", time.localtime(float(ts)))  # type: ignore[arg-type]
     except (TypeError, ValueError, OverflowError, OSError):
         return "unbekannt"
 
@@ -251,6 +253,8 @@ def fetch(payload: dict, http=None) -> int:
         return 0               # wording not reachable now: next round, the entry stays in the inbox
     by_id = {str(d.get("id")): d for d in dec.get("decisions") or [] if isinstance(d, dict)}
     with _state(path) as st:
+        if not enabled():      # switched off while this fetch ran: no wording goes to the disk any more
+            return 0
         known = {*(st.get("gezeigt") or []), *(e.get("id") for e in st.get("bereit") or [])}
         new = [{"id": e["id"], "text": line_for(e, by_id)} for e in entries if e["id"] not in known]
         st["bereit"] = [*(st.get("bereit") or []), *new]

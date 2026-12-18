@@ -257,3 +257,24 @@ def test_wording_leaves_the_disk(on):
     assert not old.exists() and "grün" in P.state_path("s-1").read_text()
     P.config_main(["off"])
     assert "grün" not in P.state_path("s-1").read_text()
+
+
+def test_off_during_a_running_fetch_writes_no_wording(on):
+    srv = Server([entry(7)])
+
+    def off_before_the_wording(req, timeout):
+        if req.full_url.endswith("/api/cli/decisions"):
+            P.config_main(["off"])
+        return srv(req, timeout)
+    assert P.fetch({"session": "s-1", "agent": "Vera"}, off_before_the_wording) == 0
+    assert "grün" not in P.state_path("s-1").read_text()
+
+
+def test_time_carries_its_zone(monkeypatch):
+    import time
+    for tz, want in (("UTC", "UTC"), ("Europe/Berlin", "CEST")):
+        monkeypatch.setenv("TZ", tz)
+        time.tzset()
+        assert f" {want}): " in P.line_for(entry(7), {"d1": ASK})
+    monkeypatch.undo()
+    time.tzset()
