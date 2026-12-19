@@ -89,3 +89,18 @@ def test_option_answer_names_the_label():
 def test_cli_decide_question_parsed():
     assert board.decide_question('voicehook-agent decide --question "PR mergen?" --context x') == "PR mergen?"
     assert board.decide_question("ls") == ""
+
+
+@pytest.mark.parametrize("by, de, en", [
+    ("owner", "der Inhaber des Kontos hat", "the account owner answered"),
+    ("guest", "ein Gast hat", "a guest answered"),
+    ("delta_voice", "ein Mensch per Stimme hat", "a person by voice answered"),
+    ("unknown", "jemand (Herkunft unbekannt) hat", "someone (origin unknown) answered"),
+    ("", "der Mensch hat", "the human answered"),
+    ("Helfer A", "Helfer A hat", "Helfer A answered"),
+])
+def test_answer_names_the_kind_of_person_in_words(by, de, en):
+    """The server sends a fixed kind for humans instead of a name; agents read words, not keys."""
+    for ev in ({"verdict": "yes", "by": by}, {"verdict": "yes", "by": by, "auto": True}):
+        t = board.answer_text(ev)
+        assert de in t and en in t, t

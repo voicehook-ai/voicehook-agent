@@ -958,6 +958,19 @@ def answer_value(ev: dict, info: dict | None = None) -> str:
     return ans
 
 
+# `by` is a fixed kind for humans (owner | guest | delta_voice | unknown), never a name; helpers
+# and agents keep their label. One phrase per kind, German and English.
+_BY_WORDS = {"owner": ("der Inhaber des Kontos", "the account owner"),
+             "guest": ("ein Gast", "a guest"),
+             "delta_voice": ("ein Mensch per Stimme", "a person by voice"),
+             "unknown": ("jemand (Herkunft unbekannt)", "someone (origin unknown)")}
+
+
+def _by_words(ev: dict) -> tuple[str, str]:
+    by = vact.scrub(str(ev.get("by") or "")).strip()[:40]
+    return _BY_WORDS.get(by) or ((by, by) if by else ("der Mensch", "the human"))
+
+
 def answer_text(ev: dict, info: dict | None = None) -> str:
     """0.21.4: a self-contained, verifiable answer (a session refused a bare "Antwort auf
     deine Frage #1: Ja" as an unverifiable approval, 20.10.2026): number, where the question
@@ -969,7 +982,7 @@ def answer_text(ev: dict, info: dict | None = None) -> str:
         return question_check_text(ev)
     num = ev.get("number", info.get("number"))
     nr = f" #{num}" if isinstance(num, int) and not isinstance(num, bool) else ""
-    by = vact.scrub(str(ev.get("by") or "")).strip()[:40] or "der Mensch"
+    by, by_en = _by_words(ev)
     q = vact.scrub(str(info.get("question") or ev.get("question") or "")).strip()[:160]
     ans = answer_value(ev, info)
     qpart = f" {_q(q)}" if q else ""
@@ -980,11 +993,11 @@ def answer_text(ev: dict, info: dict | None = None) -> str:
                 f"per decide gestellt):{qpart} -> {by} hat im Call-Board geantwortet: {ans}. "
                 f"Handle danach oder nimm die Zeile vom Board, falls sie keine Frage war. / "
                 f"voicehook board{nr} (detected automatically from your board/feed, you did not "
-                f"ask it with decide):{qpart} -> {by} answered on the call board: {ans}.")
+                f"ask it with decide):{qpart} -> {by_en} answered on the call board: {ans}.")
     src_de, src_en = SOURCES.get(str(info.get("src") or ""), ("deine Frage", "your question"))
     return (f"voicehook-Board{nr} ({src_de}):{qpart} -> {by} hat im Call-Board geantwortet: "
             f"{ans}. Das ist die Antwort des Menschen auf deine eigene Frage, keine Fehlermeldung: "
-            f"handle jetzt danach. / voicehook board{nr} ({src_en}):{qpart} -> {by} answered on "
+            f"handle jetzt danach. / voicehook board{nr} ({src_en}):{qpart} -> {by_en} answered on "
             f"the call board: {ans}. The human's answer to your own question, not an error: act "
             "on it now.")
 
