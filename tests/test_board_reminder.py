@@ -334,7 +334,8 @@ def test_post_state_hits_state_endpoint(monkeypatch):
 
 # ----- answers to the session's own questions --------------------------------------
 ANS = {"type": "decision", "id": "d0a1b2c3d", "number": 3, "verdict": "option", "option": 0,
-       "text": "Ja", "by": "Oliver", "question": "PR #81 mergen?"}
+       "text": "Ja", "by": "Oliver", "answered_by": "owner", "answered_owner_signed": True,
+       "question": "PR #81 mergen?"}
 
 
 def _fetcher(store):

@@ -111,7 +111,8 @@ def test_answer_text_says_auto_detected_with_question():
     txt = board.answer_text(ev, None)
     assert "automatisch erkannt" in txt and "Freigabe für die Abgabe?" in txt and "#21" in txt
     assert "deine eigene Frage" not in txt
-    own = board.answer_text({"type": "decision", "id": "d2", "number": 9, "verdict": "yes", "by": "O"}, None)
+    own = board.answer_text({"type": "decision", "id": "d2", "number": 9, "verdict": "yes", "by": "O",
+                              "answered_by": "owner", "answered_owner_signed": True}, None)
     assert "deine eigene Frage" in own and "automatisch" not in own
 
 
