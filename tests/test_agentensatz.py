@@ -2,6 +2,7 @@
 
 Presidio and spaCy are not installed in CI: the filter runs here with a fake tagger; the leak measurement with the real
 models is described in docs/CLI.md."""
+import hashlib
 import json
 import re
 import sys
@@ -142,9 +143,38 @@ def test_without_filter_or_budget_nothing_is_asked(welt, monkeypatch):
     welt.s.runde([welt.row("a", "Text A")])
     assert welt.calls == [] and welt.log[-1]["grund"] == "kein_filter"
     monkeypatch.setattr(Z, "filter_python", lambda env=None: "/x")
-    welt.s.env["VOICEHOOK_WATCH_TOKENS_PER_HOUR"] = "0"
+    welt.s.env["VOICEHOOK_SATZ_TOKENS_PER_HOUR"] = "0"
     welt.s.runde([welt.row("a", "Text A")])
     assert welt.calls == [] and welt.log[-1]["grund"] == "budget" and "Text" not in json.dumps(welt.log)
+
+
+@pytest.mark.parametrize("offen", [True, False])
+def test_every_session_gets_its_sentence_in_one_round(welt, offen):
+    welt.s.modus(offen)
+    rows = [welt.row(f"k{i}", f"Text {i}") for i in range(30)]
+    welt.s.runde(rows)
+    assert [len(c) for c in welt.calls] == [12, 12, 6]
+    assert all(welt.s.fuer(r["key"], welt.t).get("satz") for r in rows)
+
+
+@pytest.mark.parametrize("offen", [True, False])
+def test_failed_call_or_left_out_line_comes_again_next_round(welt, offen):
+    welt.s.modus(offen)
+    rows = [welt.row(f"k{i}", f"Text {i}") for i in range(14)]
+    echt, n = welt.s.modell, []
+
+    def modell(cmd, texte):
+        n.append(1)
+        if len(n) == 1:
+            raise Z.ModellFehler
+        d, t = echt(cmd, texte)
+        d.pop(0) if len(n) == 2 else None                                  # model skips one line
+        return d, t
+    welt.s.modell = modell
+    welt.s.runde(rows)
+    assert sum(bool(welt.s.fuer(r["key"], welt.t)) for r in rows) == 1
+    welt.s.runde(rows)
+    assert all(welt.s.fuer(r["key"], welt.t) for r in rows)
 
 
 def test_filter_error_is_no_sentence_and_only_a_class_name(welt, monkeypatch):
@@ -207,6 +237,11 @@ def test_open_lets_everything_else_through(welt, satz):
     assert welt.s.fuer("a", welt.t)["satz"] == satz
 
 
+def test_secret_pattern_same_as_on_the_server():
+    """voicehook-v4 tests/test_agenten_stand.py checks the same hash: change it in both repositories together."""
+    assert hashlib.sha256(F.GEHEIM_OPEN.pattern.encode()).hexdigest()[:16] == "5384ca9b871446c3"
+
+
 def test_block_list_never_in_the_prompt(welt):
     S.vact._private_dir(S.vact.state_root())
     (S.vact.state_root() / Z.NAMEN_DATEI).write_text("Geheimkunde\n")
@@ -224,8 +259,10 @@ def test_lists_from_file_and_titles():
 
 def test_model_answer_as_list_of_messages_and_low_effort():
     out = json.dumps([{"type": "system"}, {"type": "result", "result": "1|Baut A.\n2|-\n9|Fremd.", "usage": {"input_tokens": 5, "output_tokens": 7}}])
-    assert Z.frage_modell(["x"], ["a", "b"], run=lambda *a, **k: N(stdout=out, returncode=0)) == ({0: "Baut A."}, 12)
-    assert Z.frage_modell(["x"], ["a"], run=lambda *a, **k: N(stdout=out, returncode=1))[0] == {}
+    assert Z.frage_modell(["x"], ["a", "b"], run=lambda *a, **k: N(stdout=out, returncode=0)) == ({0: "Baut A.", 1: ""}, 12)
+    for text, rc in ((out, 1), (json.dumps([{"type": "result", "is_error": True, "result": "1|x"}]), 0)):
+        with pytest.raises(Z.ModellFehler):
+            Z.frage_modell(["x"], ["a"], run=lambda *a, _t=text, _rc=rc, **k: N(stdout=_t, returncode=_rc))
 
 
 def test_real_child_process_fails_closed():

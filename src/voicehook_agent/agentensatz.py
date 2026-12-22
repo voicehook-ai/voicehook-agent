@@ -4,8 +4,8 @@
   "aus" (local) -> agentenstand sends it. The server checks again.
 
 The model is the machine's own `claude` login (haiku, low effort): the provider that wrote the message, no new recipient,
-and it only sees the cleaned text. Cheap: only sessions whose message changed, one call per TAKT_S at most, inside the
-token budget per hour ($VOICEHOOK_WATCH_TOKENS_PER_HOUR). `$VOICEHOOK_WATCH_MODEL_CMD` swaps the model.
+and it only sees the cleaned text. Cheap: only sessions whose message changed, one call per TAKT_S at most, no
+token budget unless the owner sets $VOICEHOOK_SATZ_TOKENS_PER_HOUR. `$VOICEHOOK_WATCH_MODEL_CMD` swaps the model.
 
 Mode open (`agenten-stand open`, Oliver 22.12.: names in, secrets out): the raw message goes to the model and its
 sentence to the account as it is, with names, numbers and details; no filter environment needed. One lock: a sentence with a password or key is not sent.
@@ -36,7 +36,8 @@ from . import watchjoin as vjoin
 ENV_PYTHON = "VOICEHOOK_FILTER_PYTHON"
 NAMEN_DATEI = "filter-namen.txt"     # the owner's block list: one customer / company / person per line
 TAKT_S = 300.0
-JE_AUFRUF = 12
+JE_AUFRUF = 12            # sessions per model call; a round makes as many calls as it needs, nobody is left out
+ENV_TOKENS = "VOICEHOOK_SATZ_TOKENS_PER_HOUR"
 FILTER_TIMEOUT_S = 90.0
 MODELL_TIMEOUT_S = 60.0
 TAIL_BYTES = 512 * 1024
@@ -180,28 +181,34 @@ def modell_cmd(env=None, offen: bool = False) -> list[str] | None:
     return W.with_system(cmd, SYSTEM_OPEN if offen else SYSTEM)
 
 
+class ModellFehler(RuntimeError):
+    pass
+
+
 def frage_modell(cmd: list[str], texte: list[str], run=subprocess.run) -> tuple[dict[int, str], int]:
-    """All texts in one call -> ({index: sentence}, tokens)."""
+    """All texts in one call -> ({index: sentence, "" = no work in it}, tokens). An index can be missing.
+    ModellFehler when the call failed."""
     prompt = "\n\n".join(f"{i + 1}) {t}" for i, t in enumerate(texte))
     env = {**os.environ, W.ENV_CHILD: "1", "VOICEHOOK_NO_RELAY": "1"}
     r = run(cmd, input=prompt, capture_output=True, text=True, timeout=MODELL_TIMEOUT_S, env=env, cwd=vact.child_cwd(),
             check=False)
     out, toks = r.stdout or "", (len(prompt) + len(r.stdout or "")) // 4
+    fehler = False
     try:
         d = json.loads(out)
         d = d[-1] if isinstance(d, list) and d else d      # newer Claude Code: list of messages, result last
         if isinstance(d, dict):
             toks = W._tokens(d.get("usage"))
-            out = "" if d.get("is_error") else str(d.get("result") or "")
+            fehler, out = bool(d.get("is_error")), str(d.get("result") or "")
     except ValueError:
         pass
-    if r.returncode != 0:
-        return {}, toks
+    if r.returncode != 0 or fehler:
+        raise ModellFehler
     saetze = {}
     for m in re.finditer(r"(?m)^\s*(\d+)\s*\|\s*(.+?)\s*$", out):
         i = int(m.group(1)) - 1
-        if 0 <= i < len(texte) and m.group(2) != "-":
-            saetze[i] = m.group(2)
+        if 0 <= i < len(texte):
+            saetze[i] = "" if m.group(2) == "-" else m.group(2)
     return saetze, toks
 
 
@@ -253,7 +260,11 @@ class Saetze:
     def _budget(self, now: float) -> bool:
         while self.spent and now - self.spent[0][0] > W.BUDGET_WINDOW_S:
             self.spent.popleft()
-        return sum(t for _, t in self.spent) < W.tokens_per_hour(None, self.env)
+        try:
+            grenze = int((os.environ if self.env is None else self.env)[ENV_TOKENS])
+        except (KeyError, ValueError):
+            return True
+        return sum(t for _, t in self.spent) < grenze
 
     def runde(self, rows: list[dict]) -> None:
         now, gen, offen = self.clock(), self.gen, self.offen
@@ -265,7 +276,6 @@ class Saetze:
             if text and h != (alt.get(r["key"]) or {}).get("h"):
                 neu.append((r["key"], h, text))
         neu.sort(key=lambda x: (alt.get(x[0]) or {}).get("at", 0.0))      # longest without a new one first
-        neu = neu[:JE_AUFRUF]
         if gen == self.gen:
             self.stand = alt
         cmd, py = modell_cmd(self.env, offen), None if offen else filter_python(self.env)
@@ -274,37 +284,64 @@ class Saetze:
         if cmd is None or (py is None and not offen) or not self._budget(now):
             self.log("satz", ok=0, grund="kein_modell" if cmd is None else "kein_filter" if py is None and not offen else "budget")
             return
+        teile = [neu[i:i + JE_AUFRUF] for i in range(0, len(neu), JE_AUFRUF)]
         if offen:
-            roh, toks = self.modell(cmd, [t[:OPEN_TEXT_MAX] for _k, _h, t in neu])
-            self.spent.append((now, toks))
-            ganz = {i: " ".join(s.split()) for i, s in roh.items()}
-            fertig = {i: s[:OPEN_SATZ_MAX] for i, s in ganz.items() if not vfilter.GEHEIM_OPEN.search(s)}
-            weg = len(ganz) - len(fertig)
-            self._merken(gen, neu, fertig, now, toks, f"geheim:{weg}" if weg else "")
+            for teil in teile:
+                self._teil(lambda teil=teil: self._offen(gen, teil, now, cmd))
             return
         p = self.prozess(py, *listen([r["name"] for r in rows]))
         try:
-            rein = p.frage({"op": "ein", "texte": [t for _k, _h, t in neu]})["texte"]
-            idx = [i for i, t in enumerate(rein) if t]
-            roh, toks = self.modell(cmd, [rein[i] for i in idx]) if idx else ({}, 0)
-            self.spent.append((now, toks))
-            aus = p.frage({"op": "aus", "texte": [roh.get(n, "") for n in range(len(idx))]}) if idx else {"texte": []}
+            for teil in teile:
+                self._teil(lambda teil=teil: self._streng(gen, teil, now, cmd, p))
         finally:
             p.zu()
-        fertig = {idx[n]: s for n, s in enumerate(aus["texte"]) if s and len(s) <= SATZ_MAX}
-        self._merken(gen, neu, fertig, now, toks, ";".join(f"{k}:{v}" for k, v in sorted((aus.get("gruende") or {}).items())))
 
-    def _merken(self, gen: int, neu: list, fertig: dict[int, str], now: float, toks: int, gruende: str) -> None:
+    def _teil(self, fn) -> None:
+        """One call of the round. Failed: these sessions come again next round, the others are not touched."""
+        if not self._budget(self.clock()):
+            self.log("satz", ok=0, grund="budget")
+            return
+        try:
+            fn()
+        except (OSError, subprocess.SubprocessError, ModellFehler) as e:
+            self.log("satz", ok=0, error=type(e).__name__)
+
+    def _offen(self, gen: int, neu: list, now: float, cmd: list[str]) -> None:
+        if gen != self.gen:
+            return
+        roh, toks = self.modell(cmd, [t[:OPEN_TEXT_MAX] for _k, _h, t in neu])
+        self.spent.append((now, toks))
+        ganz = {i: " ".join(s.split()) for i, s in roh.items()}
+        fertig = {i: s[:OPEN_SATZ_MAX] for i, s in ganz.items() if not vfilter.GEHEIM_OPEN.search(s)}
+        weg = len(ganz) - len(fertig)
+        self._merken(gen, neu, fertig, now, toks, f"geheim:{weg}" if weg else "", set(roh))
+
+    def _streng(self, gen: int, neu: list, now: float, cmd: list[str], p: Prozess) -> None:
+        if gen != self.gen:
+            return
+        rein = p.frage({"op": "ein", "texte": [t for _k, _h, t in neu]})["texte"]
+        idx = [i for i, t in enumerate(rein) if t]
+        roh, toks = self.modell(cmd, [rein[i] for i in idx]) if idx else ({}, 0)
+        self.spent.append((now, toks))
+        aus = p.frage({"op": "aus", "texte": [roh.get(n, "") for n in range(len(idx))]}) if idx else {"texte": []}
+        fertig = {idx[n]: s for n, s in enumerate(aus["texte"]) if s and len(s) <= SATZ_MAX}
+        self._merken(gen, neu, fertig, now, toks, ";".join(f"{k}:{v}" for k, v in sorted((aus.get("gruende") or {}).items())),
+                     {i for i in range(len(neu)) if i not in idx} | {idx[n] for n in roh})
+
+    def _merken(self, gen: int, neu: list, fertig: dict[int, str], now: float, toks: int, gruende: str,
+                da: set[int]) -> None:
         if gen != self.gen:
             return
         for i, (key, h, _t) in enumerate(neu):
+            if i not in da:                            # the model left this one out: again next round
+                continue
             alt = self.stand.get(key) or {}
             if self.offen and not fertig.get(i) and alt.get("satz"):
                 self.stand[key] = {**alt, "h": h}      # small talk since then: the last sentence stays, with its age
                 continue
             # discarded or no work in it: the old sentence no longer fits either, so none
             self.stand[key] = {"h": h, "satz": fertig.get(i, ""), "at": now}
-        self.log("satz", ok=1, neu=len(neu), fertig=len(fertig), tokens=toks, gruende=gruende)
+        self.log("satz", ok=1, neu=len(neu), fertig=sum(bool(s) for s in fertig.values()), fehlt=len(neu) - len(da), tokens=toks, gruende=gruende)
 
 
 if __name__ == "__main__":

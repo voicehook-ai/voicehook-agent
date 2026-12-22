@@ -42,8 +42,7 @@ TAKT_S = 60.0
 OFF_S = 30.0                  # switched off / not connected: look again
 OLD_SERVER_S = 300.0          # 401 revoked, 404 server without the route
 ERROR_BACKOFF_MAX_S = 300.0
-AGENTEN_MAX = 200             # server limits
-NAME_MAX = 200
+NAME_MAX = 200                # the server cuts there too
 
 ARBEITET, HINTERGRUND, WARTET, STILL = "arbeitet", "hintergrund", "wartet", "still"
 _STATUS = {"busy": ARBEITET, "shell": HINTERGRUND, "waiting": WARTET, "idle": STILL}
@@ -134,7 +133,7 @@ def sessions(cfg: dict, now: float, *, root: Path | None = None, ps=_ps, env=Non
         zustand = WARTET if s.get("waitingFor") else _STATUS.get(s.get("status"), STILL)
         out[s["sessionId"]] = {"key": s["sessionId"], "name": name[:NAME_MAX], "zustand": zustand, "tp": tp,
                                "seit_s": round(_age(s.get("statusUpdatedAt") or s.get("updatedAt"), now), 1)}
-    return list(out.values())[:AGENTEN_MAX]
+    return list(out.values())
 
 
 # ----- the poster ------------------------------------------------------------------------------ #

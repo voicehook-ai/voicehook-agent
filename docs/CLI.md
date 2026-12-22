@@ -990,8 +990,8 @@ your own account once a minute, so Delta knows every agent in every call, also t
   A sentence with a password, token or key is not sent at all, and the server discards it again. A password written
   without the word "password" next to it and without a known form cannot be recognised. Guests in a call still see
   only the number of agents. Back: `on --saetze` or `off`; the open sentences are gone with the next report.
-- Cost: only sessions with a new message, at most one model call per 5 min for up to 12 sessions together, inside
-  `$VOICEHOOK_WATCH_TOKENS_PER_HOUR`. The log has counts, reasons and tokens, never a text.
+- Cost: only sessions with a new message, every 5 min all of them, 12 per model call. A failed call is
+  repeated next round. No token budget; set `$VOICEHOOK_SATZ_TOKENS_PER_HOUR` if you want one. The log has counts, reasons and tokens, never a text.
 - Default off, per machine (`~/.voicehook/agenten-stand.json`, 0600). `status [--json]` lists what would be sent.
 - `off` clears this machine's list at the account; disconnecting the machine or deleting the account does too.
 - Request: `POST /api/device/stand` `{"agenten": [{"id", "name", "zustand", "seit_s", "satz"?, "satz_s"?}]}` with the device token; one list
