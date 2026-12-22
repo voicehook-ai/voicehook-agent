@@ -969,6 +969,34 @@ voicehook-agent caretaker uninstall  # remove the autostart
   connected caretaker runs, they leave it alone.
 * Log: `~/.voicehook/caretaker.log` (size-rotated, metadata only).
 
+### Agent state at the account, without a call (`agenten-stand`)
+
+`voicehook-agent agenten-stand on [--ordner DIR ...]` lets the caretaker daemon report all local Claude Code sessions to
+your own account once a minute, so Delta knows every agent in every call, also those that never joined.
+
+- Sent per session: id (hash, the same as in the session list of the call page), name, state, seconds since the last
+  state change. Never transcripts, orders, commands or folders. Names are scrubbed here and on the server.
+- `on --saetze` (default off) adds ONE sentence per session, "what is it working on", for all folders (or `--ordner`).
+  Once per machine first: `agenten-stand filter-einrichten` (uv, about 1 GB: Presidio, German spaCy model, wordfreq in
+  `~/.voicehook/filter`). Way of a sentence: last own message of the session (never prompts, tool output or files) ->
+  local filter (secrets, block list, contact / address / money / id patterns, Presidio, unknown names) -> `claude` of
+  this machine (haiku, low effort) sees only the cleaned text -> local filter again, any hit discards the sentence ->
+  server checks again. Private topics become "Arbeitet an einem privaten Thema." No filter, no sentence.
+- Block list: `~/.voicehook/filter-namen.txt`, one customer, company or person per line; "<customer>-Kampagne" in session
+  titles is added by itself. **Needed for names made of everyday words** (a company called "Horizont"): no model finds
+  those. Percentages stay readable.
+- **`agenten-stand open`: the same unfiltered, except passwords and keys**, no `filter-einrichten` needed. The raw last message goes to the
+  model, name and sentence (up to 300 characters, with persons, companies and numbers) go to your account as they are.
+  A sentence with a password, token or key is not sent at all, and the server discards it again. A password written
+  without the word "password" next to it and without a known form cannot be recognised. Guests in a call still see
+  only the number of agents. Back: `on --saetze` or `off`; the open sentences are gone with the next report.
+- Cost: only sessions with a new message, every 5 min all of them, 12 per model call. A failed call is
+  repeated next round. No token budget; set `$VOICEHOOK_SATZ_TOKENS_PER_HOUR` if you want one. The log has counts, reasons and tokens, never a text.
+- Default off, per machine (`~/.voicehook/agenten-stand.json`, 0600). `status [--json]` lists what would be sent.
+- `off` clears this machine's list at the account; disconnecting the machine or deleting the account does too.
+- Request: `POST /api/device/stand` `{"agenten": [{"id", "name", "zustand", "seit_s", "satz"?, "satz_s"?}]}` with the device token; one list
+  replaces the previous one of this machine. Errors go to `caretaker.log` as status code and count.
+
 ### Owner agent key (Kanban, 0.33.1)
 
 The server only treats an agent as the account owner's own agent (`owner_agent`) when it joins

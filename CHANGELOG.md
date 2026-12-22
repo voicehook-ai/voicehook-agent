@@ -3,6 +3,11 @@
 voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the version notes in
 [docs/CLI.md](docs/CLI.md).
 
+## 0.41.0
+
+- **Delta knows every agent, also without a call (Oliver 22.12.).** The caretaker daemon sends name, state (`arbeitet` | `hintergrund` | `wartet` | `still`) and duration of all local Claude Code sessions to `POST /api/device/stand` once a minute, with the device token of `voicehook-agent connect`: no call, no join, no new login. State comes from Claude Code's own session files, no model tokens. Never any content of a session. **Opt-in per machine, default OFF** (session names can contain customer names): `voicehook-agent agenten-stand on [--ordner DIR ...]` / `off` / `status [--json]`; `status` shows what would be sent. `off` clears this machine at the account at once. A machine that cannot be read sends nothing instead of an empty list. Needs voicehook-v4 `agenten_stand.py`; an older server (404) is asked again every 5 min. New module `agentenstand.py`.
+- **One filtered sentence per session: what it is working on (Oliver 22.12.: all folders, with a filter, very cheap).** `agenten-stand on --saetze`, default OFF, needs `agenten-stand filter-einrichten` once. The session's last own message is cleaned locally before the model sees it (secrets, block list, patterns, Presidio, unknown names), the model's sentence is checked again and discarded on any hit; private topics become a fixed sentence; without a working filter there is no sentence. Every 5 min all changed sessions, 12 per haiku call. Names made of everyday words need `~/.voicehook/filter-namen.txt`. `agenten-stand open` does the same unfiltered, only a sentence with a password or key is held back. New modules `agentensatz.py`, `satzfilter.py`.
+
 ## 0.40.1
 
 - **Activity without a call carries the right name.** 0.40.0 used the name the Session Watcher derived from the order, so the account showed an agent that does not exist ("voicehook Produkt" instead of Ines). Now it is the same label as in a call (`/rename` title first). Emoji in the name no longer make the request fail silently: an HTTP header carries latin-1 only, they are dropped.

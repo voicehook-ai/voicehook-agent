@@ -6492,6 +6492,15 @@ def main(argv: list[str] | None = None) -> None:
         "machine, default off; scrubbed, at most 1/min per session); --ordner limits it to sessions in these folders")
     p_aoc.add_argument("op", choices=("on", "off", "status"))
     p_aoc.add_argument("--ordner", action="append", default=[], help="only sessions whose working dir is inside DIR (repeatable)")
+    p_ast = sub.add_parser(
+        "agenten-stand", help="the caretaker sends name and state of all local sessions to your account every "
+        "minute, also without a call, so Delta knows every agent (opt-in per machine, default off)")
+    p_ast.add_argument("op", choices=("on", "open", "off", "status", "filter-einrichten"),
+                       help="open = with sentences, unfiltered except passwords and keys")
+    p_ast.add_argument("--saetze", action="store_true", default=False,
+                       help="also one short filtered sentence per session (needs filter-einrichten once)")
+    p_ast.add_argument("--ordner", action="append", default=[], help="only sessions whose working dir is inside DIR (repeatable)")
+    p_ast.add_argument("--json", action="store_true", default=False)
     p_wa.add_argument("--skipped", action="store_true", default=False,
                       help="list the prompts that became no Kanban card, newest first, each with its "
                       "reason (message of another session, tag, pasted, automat, compaction); starts nothing")
@@ -6632,6 +6641,9 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "activity-ohne-call":
         from . import kontoactivity
         sys.exit(kontoactivity.config_main([args.op] + [x for d in args.ordner for x in ("--ordner", d)]))
+    if args.cmd == "agenten-stand":
+        from . import agentenstand
+        sys.exit(agentenstand.main(args.op, saetze=args.saetze, ordner=args.ordner, as_json=args.json))
     if args.cmd == "connect":
         sys.exit(_run_connect(args))
     if args.cmd in ("caretaker", "watcher"):

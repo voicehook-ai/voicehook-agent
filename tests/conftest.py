@@ -35,6 +35,9 @@ def _private_state_dir(tmp_path, monkeypatch):
     monkeypatch.delenv("VOICEHOOK_SESSION_LABEL", raising=False)
     # 0.40.0 kontoactivity.py: no line to the real account from a test (tests/test_konto_activity.py turns it on)
     monkeypatch.setenv("VOICEHOOK_KONTO_ACTIVITY", "0")
+    # device.connect opens the login page: never a real browser tab on the runner's machine
+    import webbrowser
+    monkeypatch.setattr(webbrowser, "open", lambda *a, **k: False)
 
 
 @pytest.fixture(autouse=True)
