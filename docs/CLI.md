@@ -976,9 +976,20 @@ your own account once a minute, so Delta knows every agent in every call, also t
 
 - Sent per session: id (hash, the same as in the session list of the call page), name, state, seconds since the last
   state change. Never transcripts, orders, commands or folders. Names are scrubbed here and on the server.
+- `on --saetze` (default off) adds ONE sentence per session, "what is it working on", for all folders (or `--ordner`).
+  Once per machine first: `agenten-stand filter-einrichten` (uv, about 1 GB: Presidio, German spaCy model, wordfreq in
+  `~/.voicehook/filter`). Way of a sentence: last own message of the session (never prompts, tool output or files) ->
+  local filter (secrets, block list, contact / address / money / id patterns, Presidio, unknown names) -> `claude` of
+  this machine (haiku, low effort) sees only the cleaned text -> local filter again, any hit discards the sentence ->
+  server checks again. Private topics become "Arbeitet an einem privaten Thema." No filter, no sentence.
+- Block list: `~/.voicehook/filter-namen.txt`, one customer, company or person per line; "<customer>-Kampagne" in session
+  titles is added by itself. **Needed for names made of everyday words** (a company called "Horizont"): no model finds
+  those. Percentages stay readable.
+- Cost: only sessions with a new message, at most one model call per 5 min for up to 12 sessions together, inside
+  `$VOICEHOOK_WATCH_TOKENS_PER_HOUR`. The log has counts, reasons and tokens, never a text.
 - Default off, per machine (`~/.voicehook/agenten-stand.json`, 0600). `status [--json]` lists what would be sent.
 - `off` clears this machine's list at the account; disconnecting the machine or deleting the account does too.
-- Request: `POST /api/device/stand` `{"agenten": [{"id", "name", "zustand", "seit_s"}]}` with the device token; one list
+- Request: `POST /api/device/stand` `{"agenten": [{"id", "name", "zustand", "seit_s", "satz"?, "satz_s"?}]}` with the device token; one list
   replaces the previous one of this machine. Errors go to `caretaker.log` as status code and count.
 
 ### Owner agent key (Kanban, 0.33.1)

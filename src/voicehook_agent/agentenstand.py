@@ -8,8 +8,8 @@ Source: Claude Code's own session files (`<config>/sessions/<pid>.json`: name, s
 model tokens. A file whose process is gone (or whose pid now belongs to another program) is ignored.
 
 Opt-in per machine, default OFF, like activity-ohne-call: session names can contain customer names.
-  voicehook-agent agenten-stand on [--ordner DIR ...] | off | status [--json]
-Only name, state and duration, never any content of a session. `--ordner` limits it to sessions inside these folders;
+  voicehook-agent agenten-stand on [--saetze] [--ordner DIR ...] | off | status [--json] | filter-einrichten
+Only name, state and duration; with `--saetze` also one filtered sentence per session (agentensatz.py). `--ordner` limits it to sessions inside these folders;
 `$VOICEHOOK_WATCH_NEVER` patterns are left out as everywhere else.
 
 `off` sends one empty list, so the account forgets this machine at once. Log `caretaker.log`: counts and status codes.
@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 
 from . import activity as vact
+from . import agentensatz as vsatz
 from . import device as vdev
 from . import kontoactivity as vkonto
 from . import localsessions as vlocal
@@ -53,8 +54,8 @@ def config_path() -> Path:
 
 
 def load_config() -> dict:
-    """{"on", "ordner"}; missing, broken or writable by others -> off."""
-    off = {"on": False, "ordner": []}
+    """{"on", "saetze", "ordner"}; missing, broken or writable by others -> off."""
+    off = {"on": False, "saetze": False, "ordner": []}
     try:
         st = os.lstat(config_path())
         if st.st_mode & 0o022 or (hasattr(os, "getuid") and st.st_uid != os.getuid()):
@@ -65,11 +66,11 @@ def load_config() -> dict:
     if not isinstance(d, dict):
         return off
     ordner = [x for x in (d.get("ordner") or []) if isinstance(x, str) and x.strip()]
-    return {"on": d.get("on") is True, "ordner": ordner}
+    return {"on": d.get("on") is True, "saetze": d.get("saetze") is True, "ordner": ordner}
 
 
-def save_config(on: bool, ordner: list[str] | None = None) -> dict:
-    cfg = {"on": bool(on), "ordner": [str(Path(o).expanduser().resolve()) for o in (ordner or [])]}
+def save_config(on: bool, saetze: bool = False, ordner: list[str] | None = None) -> dict:
+    cfg = {"on": bool(on), "saetze": bool(on and saetze), "ordner": [str(Path(o).expanduser().resolve()) for o in (ordner or [])]}
     vact._private_dir(vact.state_root())
     vact._write_private(config_path(), json.dumps(cfg))
     return cfg
@@ -102,7 +103,7 @@ def transcript(root: Path, session_id: str) -> str:
 
 
 def sessions(cfg: dict, now: float, *, root: Path | None = None, ps=_ps, env=None) -> list[dict]:
-    """All running interactive sessions: [{key, name, zustand, seit_s}]. OSError / SubprocessError when the
+    """All running interactive sessions: [{key, name, zustand, seit_s, tp}]. OSError / SubprocessError when the
     machine cannot be read: the caller then sends nothing (an empty list would mean "no agents")."""
     root = root or claude_root(env)
     d = root / "sessions"
@@ -127,7 +128,7 @@ def sessions(cfg: dict, now: float, *, root: Path | None = None, ps=_ps, env=Non
         if vjoin.is_never(name, tp, env):
             continue
         zustand = WARTET if s.get("waitingFor") else _STATUS.get(s.get("status"), STILL)
-        out[s["sessionId"]] = {"key": s["sessionId"], "name": name[:NAME_MAX], "zustand": zustand,
+        out[s["sessionId"]] = {"key": s["sessionId"], "name": name[:NAME_MAX], "zustand": zustand, "tp": tp,
                                "seit_s": round(_age(s.get("statusUpdatedAt") or s.get("updatedAt"), now), 1)}
     return list(out.values())[:AGENTEN_MAX]
 
@@ -135,16 +136,18 @@ def sessions(cfg: dict, now: float, *, root: Path | None = None, ps=_ps, env=Non
 # ----- the poster ------------------------------------------------------------------------------ #
 class Sammler:
     def __init__(self, *, http=vdev.http_request, load_device=vdev.load_device, clock=time.time, list_fn=sessions,
-                 log=lambda event, **kv: None, env=None) -> None:
+                 log=lambda event, **kv: None, env=None, saetze=None) -> None:
         self.http, self.load_device, self.clock = http, load_device, clock
         self.list_fn, self.log, self.env = list_fn, log, env
+        self.saetze = saetze or vsatz.Saetze(clock=clock, log=log, env=env)
         self.fails = 0
         self.sent = False                      # this process sent a list: `off` has to clear it
 
-    def body(self, rows: list[dict]) -> dict:
+    def body(self, rows: list[dict], now: float) -> dict:
         # id as in the Session Watcher's list (watchsessions), so the server can match both
         return {"agenten": [{"id": vsessions.session_id_of(vmulti.session_hash(r["key"])), "name": r["name"],
-                             "zustand": r["zustand"], "seit_s": r["seit_s"]} for r in rows]}
+                             "zustand": r["zustand"], "seit_s": r["seit_s"],
+                             **self.saetze.fuer(r["key"], now)} for r in rows]}
 
     def step(self) -> float:
         """One round. -> seconds until the next one."""
@@ -152,12 +155,16 @@ class Sammler:
         cfg, dev = load_config(), self.load_device()
         if dev is None:
             return OFF_S
+        if not (cfg["on"] and cfg["saetze"]):
+            self.saetze.leeren()
         if not cfg["on"]:
             if self.sent and self._post(dev, {"agenten": []}):
                 self.sent = False
             return OFF_S
         rows = self.list_fn(cfg, t0, env=self.env)
-        ok = self._post(dev, self.body(rows))
+        ok = self._post(dev, self.body(rows, t0))
+        if ok and cfg["saetze"]:
+            self.saetze.anstossen(rows)        # own thread: the state goes out every minute, also while a sentence is made
         if ok:
             self.sent, self.fails = True, 0
             return max(1.0, TAKT_S - (self.clock() - t0))
@@ -194,11 +201,16 @@ def start_thread(log, stop: threading.Event | None = None) -> threading.Thread:
 
 
 # ----- command --------------------------------------------------------------------------------- #
-def main(op: str, *, ordner: list[str] | None = None, as_json: bool = False, http=vdev.http_request,
+def main(op: str, *, saetze: bool = False, ordner: list[str] | None = None, as_json: bool = False, http=vdev.http_request,
          list_fn=sessions) -> int:
     """`voicehook-agent agenten-stand on|off|status`. status lists what would be sent, sends nothing."""
+    if op == "filter-einrichten":
+        return vsatz.einrichten()
+    if op == "on" and saetze and vsatz.filter_python() is None:
+        print("the filter is missing, nothing changed: voicehook-agent agenten-stand filter-einrichten", file=sys.stderr)
+        return 1
     if op == "on":
-        cfg = save_config(True, ordner)
+        cfg = save_config(True, saetze, ordner)
     elif op == "off":
         cfg = save_config(False)
         dev = vdev.load_device()
@@ -220,7 +232,7 @@ def main(op: str, *, ordner: list[str] | None = None, as_json: bool = False, htt
         print(json.dumps({"ok": True, **cfg, "connected": vdev.load_device() is not None, "agenten": show},
                          ensure_ascii=False))
         return 0
-    print(f"agenten-stand: {'on' if cfg['on'] else 'off'}, "
+    print(f"agenten-stand: {'on' if cfg['on'] else 'off'}, sentences {'on' if cfg['saetze'] else 'off'}, "
           f"{len(show)} sessions" + ("" if vdev.load_device() else " (machine not connected: voicehook-agent connect)"))
     for a in show:
         print(f"  {a['zustand']:<11} {W.ago_text(a['seit_s']):<14} {a['name']}")

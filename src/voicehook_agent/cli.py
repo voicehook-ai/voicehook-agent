@@ -6495,7 +6495,9 @@ def main(argv: list[str] | None = None) -> None:
     p_ast = sub.add_parser(
         "agenten-stand", help="the caretaker sends name and state of all local sessions to your account every "
         "minute, also without a call, so Delta knows every agent (opt-in per machine, default off)")
-    p_ast.add_argument("op", choices=("on", "off", "status"))
+    p_ast.add_argument("op", choices=("on", "off", "status", "filter-einrichten"))
+    p_ast.add_argument("--saetze", action="store_true", default=False,
+                       help="also one short filtered sentence per session (needs filter-einrichten once)")
     p_ast.add_argument("--ordner", action="append", default=[], help="only sessions whose working dir is inside DIR (repeatable)")
     p_ast.add_argument("--json", action="store_true", default=False)
     p_wa.add_argument("--skipped", action="store_true", default=False,
@@ -6640,7 +6642,7 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(kontoactivity.config_main([args.op] + [x for d in args.ordner for x in ("--ordner", d)]))
     if args.cmd == "agenten-stand":
         from . import agentenstand
-        sys.exit(agentenstand.main(args.op, ordner=args.ordner, as_json=args.json))
+        sys.exit(agentenstand.main(args.op, saetze=args.saetze, ordner=args.ordner, as_json=args.json))
     if args.cmd == "connect":
         sys.exit(_run_connect(args))
     if args.cmd in ("caretaker", "watcher"):
