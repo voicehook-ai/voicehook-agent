@@ -260,6 +260,11 @@ def test_lists_from_file_and_titles():
 def test_model_answer_as_list_of_messages_and_low_effort():
     out = json.dumps([{"type": "system"}, {"type": "result", "result": "1|Baut A.\n2|-\n9|Fremd.", "usage": {"input_tokens": 5, "output_tokens": 7}}])
     assert Z.frage_modell(["x"], ["a", "b"], run=lambda *a, **k: N(stdout=out, returncode=0)) == ({0: "Baut A.", 1: ""}, 12)
+    for form in ("{}|{}", "{}) {}\n", "{}. {}", "**{}:** {}", "**{}** | {}", "{} | {}"):
+        text = "Hier:\n" + "\n".join(form.format(i + 1, f"Baut Teil {i}, fertig um 14:45.") for i in range(12))
+        d, _t = Z.frage_modell(["x"], ["t"] * 12, run=lambda *a, _x=text, **k: N(stdout=_x, returncode=0))
+        assert d == {i: f"Baut Teil {i}, fertig um 14:45." for i in range(12)}, form
+    assert "lass keinen Text aus" in Z.SYSTEM_OPEN and "Nummer|-" not in Z.SYSTEM_OPEN
     for text, rc in ((out, 1), (json.dumps([{"type": "result", "is_error": True, "result": "1|x"}]), 0)):
         with pytest.raises(Z.ModellFehler):
             Z.frage_modell(["x"], ["a"], run=lambda *a, _t=text, _rc=rc, **k: N(stdout=_t, returncode=_rc))
