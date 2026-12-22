@@ -3,6 +3,10 @@
 voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the version notes in
 [docs/CLI.md](docs/CLI.md).
 
+## 0.41.1
+
+- **Every agent gets its sentence.** `agenten-stand open`: finished reports and short replies were taken for "no work", and an answer written as "1)" or "1." instead of "1|" lost up to 12 sessions until the next round. Both fixed.
+
 ## 0.41.0
 
 - **Delta knows every agent, also without a call (Oliver 22.12.).** The caretaker daemon sends name, state (`arbeitet` | `hintergrund` | `wartet` | `still`) and duration of all local Claude Code sessions to `POST /api/device/stand` once a minute, with the device token of `voicehook-agent connect`: no call, no join, no new login. State comes from Claude Code's own session files, no model tokens. Never any content of a session. **Opt-in per machine, default OFF** (session names can contain customer names): `voicehook-agent agenten-stand on [--ordner DIR ...]` / `off` / `status [--json]`; `status` shows what would be sent. `off` clears this machine at the account at once. A machine that cannot be read sends nothing instead of an empty list. Needs voicehook-v4 `agenten_stand.py`; an older server (404) is asked again every 5 min. New module `agentenstand.py`.
