@@ -41,6 +41,7 @@ import time
 from pathlib import Path
 
 from . import activity as vact
+from . import agentenstand as vstand
 from . import chatsuche_poll as vchatpoll
 from . import device as vdev
 from . import multisession as vmulti
@@ -384,6 +385,8 @@ class Caretaker:
             # 0.39.0: Delta's chat searches without an agent in the call (chatsuche_poll.py); the capability is
             # announced only while the local search program is set up, in its own thread (never delays the watcher)
             vchatpoll.start_thread()
+            # state of all local sessions for the account, also without a call (agentenstand.py, opt-in)
+            vstand.start_thread(log)
         try:
             while not should_stop():
                 try:

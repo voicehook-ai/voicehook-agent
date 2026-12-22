@@ -969,6 +969,18 @@ voicehook-agent caretaker uninstall  # remove the autostart
   connected caretaker runs, they leave it alone.
 * Log: `~/.voicehook/caretaker.log` (size-rotated, metadata only).
 
+### Agent state at the account, without a call (`agenten-stand`)
+
+`voicehook-agent agenten-stand on [--ordner DIR ...]` lets the caretaker daemon report all local Claude Code sessions to
+your own account once a minute, so Delta knows every agent in every call, also those that never joined.
+
+- Sent per session: id (hash, the same as in the session list of the call page), name, state, seconds since the last
+  state change. Never transcripts, orders, commands or folders. Names are scrubbed here and on the server.
+- Default off, per machine (`~/.voicehook/agenten-stand.json`, 0600). `status [--json]` lists what would be sent.
+- `off` clears this machine's list at the account; disconnecting the machine or deleting the account does too.
+- Request: `POST /api/device/stand` `{"agenten": [{"id", "name", "zustand", "seit_s"}]}` with the device token; one list
+  replaces the previous one of this machine. Errors go to `caretaker.log` as status code and count.
+
 ### Owner agent key (Kanban, 0.33.1)
 
 The server only treats an agent as the account owner's own agent (`owner_agent`) when it joins
