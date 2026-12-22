@@ -35,6 +35,10 @@ def _private_state_dir(tmp_path, monkeypatch):
     monkeypatch.delenv("VOICEHOOK_SESSION_LABEL", raising=False)
     # 0.40.0 kontoactivity.py: no line to the real account from a test (tests/test_konto_activity.py turns it on)
     monkeypatch.setenv("VOICEHOOK_KONTO_ACTIVITY", "0")
+    # device.connect opens the verify URL by itself on a Mac: a test must never open https://vh.test/device
+    # in the browser of the person at the machine (Oliver 22.12.)
+    import webbrowser
+    monkeypatch.setattr(webbrowser, "open", lambda *a, **k: False)
 
 
 @pytest.fixture(autouse=True)
