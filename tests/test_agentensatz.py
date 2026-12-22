@@ -164,6 +164,25 @@ def test_clock_and_switching_off_during_a_round(welt):
     assert len(welt.calls) == 2
 
 
+def test_open_sends_text_and_sentence_as_they_are(welt, monkeypatch):
+    monkeypatch.setattr(Z, "filter_python", lambda env=None: None)         # no filter installed
+    monkeypatch.setattr(Proz, "__init__", lambda *a: pytest.fail("filter started"))
+    welt.s.modus(True)
+    welt.antwort = lambda t: "Wartet auf Herrn Muster von Kunde X, 450 Euro, a@b.de."
+    welt.s.runde([welt.row("a", "Text mit Kunde X und a@b.de")])
+    assert welt.calls == [["Text mit Kunde X und a@b.de"]]
+    assert welt.s.fuer("a", welt.t)["satz"] == "Wartet auf Herrn Muster von Kunde X, 450 Euro, a@b.de."
+    assert "Muster" not in json.dumps(welt.log)
+    welt.t += 600
+    welt.antwort = lambda t: ""
+    welt.s.runde([welt.row("a", "Alles klar.")])
+    assert welt.s.fuer("a", welt.t)["satz_s"] == 600.0 and "Muster" in welt.s.fuer("a", welt.t)["satz"]
+    welt.s.modus(True)
+    assert welt.s.fuer("a", welt.t)
+    welt.s.modus(False)                                                    # back: open sentences are gone
+    assert welt.s.fuer("a", welt.t) == {}
+
+
 def test_lists_from_file_and_titles():
     S.vact._private_dir(S.vact.state_root())
     (S.vact.state_root() / Z.NAMEN_DATEI).write_text("# Kunden\nHorizont\n\n")
@@ -185,7 +204,7 @@ def test_real_child_process_fails_closed():
 # ----- in the state list ------------------------------------------------------------------------------
 def test_sentence_travels_only_when_switched_on(monkeypatch, capsys):
     sent = []
-    satz = N(leeren=lambda: sent.append("leer"), anstossen=lambda rows: sent.append("los"), fuer=lambda k, n: {"satz": "Baut.", "satz_s": 1.0})
+    satz = N(modus=lambda o: None, leeren=lambda: sent.append("leer"), anstossen=lambda rows: sent.append("los"), fuer=lambda k, n: {"satz": "Baut.", "satz_s": 1.0})
     s = S.Sammler(http=lambda *a: (sent.append(a[2]), (200, {}))[1], load_device=lambda: {"device_token": "t", "base": "https://x.test"},
                   clock=lambda: NOW, list_fn=lambda c, n, env=None: [{"key": "k", "name": "Leo", "zustand": "still", "seit_s": 1.0, "tp": ""}],
                   saetze=satz)
@@ -196,6 +215,20 @@ def test_sentence_travels_only_when_switched_on(monkeypatch, capsys):
     S.save_config(True, False)
     s.step()
     assert sent[0] == "leer" and "los" not in sent
+
+
+def test_open_command_flag_and_raw_names(capsys, tmp_path):
+    assert S.main("open", list_fn=lambda c, n: []) == 0 and "open, unfiltered" in capsys.readouterr().out
+    cfg = S.load_config()
+    assert cfg["on"] and cfg["saetze"] and cfg["offen"]
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "sessions" / "7.json").write_text(json.dumps({"pid": 7, "sessionId": "s", "name": "Lou a@b.de", "status": "idle"}))
+    name = lambda c: S.sessions(c, NOW, root=tmp_path, ps=lambda p: "7 1 claude\n")[0]["name"]
+    assert name(cfg) == "Lou a@b.de"
+    s = S.Sammler(list_fn=lambda *a, **k: [])
+    assert s.body([], NOW, True)["offen"] is True and "offen" not in s.body([], NOW)
+    assert S.save_config(True, True)["offen"] is False
+    assert "a@b.de" not in name(S.load_config())
 
 
 def test_saetze_need_the_filter_first(capsys):

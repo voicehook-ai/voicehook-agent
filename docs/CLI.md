@@ -985,6 +985,10 @@ your own account once a minute, so Delta knows every agent in every call, also t
 - Block list: `~/.voicehook/filter-namen.txt`, one customer, company or person per line; "<customer>-Kampagne" in session
   titles is added by itself. **Needed for names made of everyday words** (a company called "Horizont"): no model finds
   those. Percentages stay readable.
+- **`agenten-stand open`: the same without any filtering**, no `filter-einrichten` needed. The raw last message goes to the
+  model, name and sentence (up to 300 characters, with persons, companies and numbers) go to your account as they are; the
+  server does not check them either. What an agent writes, a password too, can end up in them. Guests in a call still see
+  only the number of agents. Back: `on --saetze` or `off`; the open sentences are gone with the next report.
 - Cost: only sessions with a new message, at most one model call per 5 min for up to 12 sessions together, inside
   `$VOICEHOOK_WATCH_TOKENS_PER_HOUR`. The log has counts, reasons and tokens, never a text.
 - Default off, per machine (`~/.voicehook/agenten-stand.json`, 0600). `status [--json]` lists what would be sent.

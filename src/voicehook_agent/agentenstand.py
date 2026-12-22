@@ -9,6 +9,7 @@ model tokens. A file whose process is gone (or whose pid now belongs to another 
 
 Opt-in per machine, default OFF, like activity-ohne-call: session names can contain customer names.
   voicehook-agent agenten-stand on [--saetze] [--ordner DIR ...] | off | status [--json] | filter-einrichten
+  voicehook-agent agenten-stand open [--ordner DIR ...]      no filtering at all: names and sentences as they are
 Only name, state and duration; with `--saetze` also one filtered sentence per session (agentensatz.py). `--ordner` limits it to sessions inside these folders;
 `$VOICEHOOK_WATCH_NEVER` patterns are left out as everywhere else.
 
@@ -54,8 +55,8 @@ def config_path() -> Path:
 
 
 def load_config() -> dict:
-    """{"on", "saetze", "ordner"}; missing, broken or writable by others -> off."""
-    off = {"on": False, "saetze": False, "ordner": []}
+    """{"on", "saetze", "offen", "ordner"}; missing, broken or writable by others -> off."""
+    off = {"on": False, "saetze": False, "offen": False, "ordner": []}
     try:
         st = os.lstat(config_path())
         if st.st_mode & 0o022 or (hasattr(os, "getuid") and st.st_uid != os.getuid()):
@@ -66,11 +67,13 @@ def load_config() -> dict:
     if not isinstance(d, dict):
         return off
     ordner = [x for x in (d.get("ordner") or []) if isinstance(x, str) and x.strip()]
-    return {"on": d.get("on") is True, "saetze": d.get("saetze") is True, "ordner": ordner}
+    return {"on": d.get("on") is True, "saetze": d.get("saetze") is True,
+            "offen": d.get("offen") is True, "ordner": ordner}
 
 
-def save_config(on: bool, saetze: bool = False, ordner: list[str] | None = None) -> dict:
-    cfg = {"on": bool(on), "saetze": bool(on and saetze), "ordner": [str(Path(o).expanduser().resolve()) for o in (ordner or [])]}
+def save_config(on: bool, saetze: bool = False, ordner: list[str] | None = None, offen: bool = False) -> dict:
+    cfg = {"on": bool(on), "saetze": bool(on and (saetze or offen)), "offen": bool(on and offen),
+           "ordner": [str(Path(o).expanduser().resolve()) for o in (ordner or [])]}
     vact._private_dir(vact.state_root())
     vact._write_private(config_path(), json.dumps(cfg))
     return cfg
@@ -123,7 +126,8 @@ def sessions(cfg: dict, now: float, *, root: Path | None = None, ps=_ps, env=Non
     for pid, s in raw.items():
         if pid not in alive or not vkonto.folder_ok(s.get("cwd"), cfg):
             continue
-        name = vkonto.scrub(str(s.get("name") or "")) or Path(str(s.get("cwd") or "")).name or "Session"
+        roh = " ".join(str(s.get("name") or "").split())
+        name = (roh if cfg.get("offen") else vkonto.scrub(roh)) or Path(str(s.get("cwd") or "")).name or "Session"
         tp = transcript(root, s["sessionId"])
         if vjoin.is_never(name, tp, env):
             continue
@@ -143,11 +147,11 @@ class Sammler:
         self.fails = 0
         self.sent = False                      # this process sent a list: `off` has to clear it
 
-    def body(self, rows: list[dict], now: float) -> dict:
+    def body(self, rows: list[dict], now: float, offen: bool = False) -> dict:
         # id as in the Session Watcher's list (watchsessions), so the server can match both
         return {"agenten": [{"id": vsessions.session_id_of(vmulti.session_hash(r["key"])), "name": r["name"],
                              "zustand": r["zustand"], "seit_s": r["seit_s"],
-                             **self.saetze.fuer(r["key"], now)} for r in rows]}
+                             **self.saetze.fuer(r["key"], now)} for r in rows], **({"offen": True} if offen else {})}
 
     def step(self) -> float:
         """One round. -> seconds until the next one."""
@@ -155,6 +159,7 @@ class Sammler:
         cfg, dev = load_config(), self.load_device()
         if dev is None:
             return OFF_S
+        self.saetze.modus(cfg["offen"])
         if not (cfg["on"] and cfg["saetze"]):
             self.saetze.leeren()
         if not cfg["on"]:
@@ -162,7 +167,7 @@ class Sammler:
                 self.sent = False
             return OFF_S
         rows = self.list_fn(cfg, t0, env=self.env)
-        ok = self._post(dev, self.body(rows, t0))
+        ok = self._post(dev, self.body(rows, t0, cfg["offen"]))
         if ok and cfg["saetze"]:
             self.saetze.anstossen(rows)        # own thread: the state goes out every minute, also while a sentence is made
         if ok:
@@ -203,7 +208,7 @@ def start_thread(log, stop: threading.Event | None = None) -> threading.Thread:
 # ----- command --------------------------------------------------------------------------------- #
 def main(op: str, *, saetze: bool = False, ordner: list[str] | None = None, as_json: bool = False, http=vdev.http_request,
          list_fn=sessions) -> int:
-    """`voicehook-agent agenten-stand on|off|status`. status lists what would be sent, sends nothing."""
+    """`voicehook-agent agenten-stand on|open|off|status`. status lists what would be sent, sends nothing."""
     if op == "filter-einrichten":
         return vsatz.einrichten()
     if op == "on" and saetze and vsatz.filter_python() is None:
@@ -211,6 +216,8 @@ def main(op: str, *, saetze: bool = False, ordner: list[str] | None = None, as_j
         return 1
     if op == "on":
         cfg = save_config(True, saetze, ordner)
+    elif op == "open":
+        cfg = save_config(True, True, ordner, offen=True)
     elif op == "off":
         cfg = save_config(False)
         dev = vdev.load_device()
@@ -232,7 +239,7 @@ def main(op: str, *, saetze: bool = False, ordner: list[str] | None = None, as_j
         print(json.dumps({"ok": True, **cfg, "connected": vdev.load_device() is not None, "agenten": show},
                          ensure_ascii=False))
         return 0
-    print(f"agenten-stand: {'on' if cfg['on'] else 'off'}, sentences {'on' if cfg['saetze'] else 'off'}, "
+    print(f"agenten-stand: {'on' if cfg['on'] else 'off'}, sentences {'open, unfiltered' if cfg['offen'] else 'on' if cfg['saetze'] else 'off'}, "
           f"{len(show)} sessions" + ("" if vdev.load_device() else " (machine not connected: voicehook-agent connect)"))
     for a in show:
         print(f"  {a['zustand']:<11} {W.ago_text(a['seit_s']):<14} {a['name']}")
