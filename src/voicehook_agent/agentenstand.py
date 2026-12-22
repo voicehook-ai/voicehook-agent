@@ -9,7 +9,7 @@ model tokens. A file whose process is gone (or whose pid now belongs to another 
 
 Opt-in per machine, default OFF, like activity-ohne-call: session names can contain customer names.
   voicehook-agent agenten-stand on [--saetze] [--ordner DIR ...] | off | status [--json] | filter-einrichten
-  voicehook-agent agenten-stand open [--ordner DIR ...]      no filtering at all: names and sentences as they are
+  voicehook-agent agenten-stand open [--ordner DIR ...]      names and sentences as they are, only passwords / keys are held back
 Only name, state and duration; with `--saetze` also one filtered sentence per session (agentensatz.py). `--ordner` limits it to sessions inside these folders;
 `$VOICEHOOK_WATCH_NEVER` patterns are left out as everywhere else.
 
@@ -127,7 +127,7 @@ def sessions(cfg: dict, now: float, *, root: Path | None = None, ps=_ps, env=Non
         if pid not in alive or not vkonto.folder_ok(s.get("cwd"), cfg):
             continue
         roh = " ".join(str(s.get("name") or "").split())
-        name = (roh if cfg.get("offen") else vkonto.scrub(roh)) or Path(str(s.get("cwd") or "")).name or "Session"
+        name = (roh if cfg.get("offen") and not vsatz.vfilter.GEHEIM_OPEN.search(roh) else vkonto.scrub(roh)) or Path(str(s.get("cwd") or "")).name or "Session"
         tp = transcript(root, s["sessionId"])
         if vjoin.is_never(name, tp, env):
             continue
@@ -239,7 +239,7 @@ def main(op: str, *, saetze: bool = False, ordner: list[str] | None = None, as_j
         print(json.dumps({"ok": True, **cfg, "connected": vdev.load_device() is not None, "agenten": show},
                          ensure_ascii=False))
         return 0
-    print(f"agenten-stand: {'on' if cfg['on'] else 'off'}, sentences {'open, unfiltered' if cfg['offen'] else 'on' if cfg['saetze'] else 'off'}, "
+    print(f"agenten-stand: {'on' if cfg['on'] else 'off'}, sentences {'open, only secrets held back' if cfg['offen'] else 'on' if cfg['saetze'] else 'off'}, "
           f"{len(show)} sessions" + ("" if vdev.load_device() else " (machine not connected: voicehook-agent connect)"))
     for a in show:
         print(f"  {a['zustand']:<11} {W.ago_text(a['seit_s']):<14} {a['name']}")

@@ -37,6 +37,15 @@ GEHEIM = re.compile(
     r"|\bAIza[0-9A-Za-z_-]{20,}|\b(?:AKIA|ASIA)[0-9A-Z]{12,}|\beyJ[A-Za-z0-9_-]{8,}"
     r"|\b(?:passwor[dt]|kennwort|passphrase|token|secret|api[ _-]?key|schl[üu]ssel)\b\s*(?:[=:]|ist\b|is\b|lautet\b)\s*\S+"
     r"|(?<![\w/+-])(?=[\w/+-]*\d)(?=[\w/+-]*[A-Za-z])[A-Za-z0-9_/+-]{32,}")
+# mode open: the one lock that stays (Oliver 22.12.: secrets out, names in). "Das Passwort ist geändert" passes, a value
+# does not. The server has the same pattern (voicehook-v4 agenten_stand.GEHEIM).
+GEHEIM_OPEN = re.compile(
+    r"(?i)-----BEGIN|\bbearer\s+\S{8,}|://[^\s/:@]+:[^\s/@]+@"
+    r"|\b(?:sk|pk|rk|re|whsec|vhak|vhdv|vhw|gh[pousr]|github_pat|xox[abpr]|sbp|sb_secret|glpat|hf|npm|pypi)[_-][A-Za-z0-9_-]{12,}"
+    r"|\bAIza[0-9A-Za-z_-]{20,}|\b(?:AKIA|ASIA)[0-9A-Z]{12,}|\beyJ[A-Za-z0-9_-]{8,}"
+    r"|\b(?:passwor[dt]|kennwort|passphrase|passwd|pwd)\w*\s*(?:[=:]\s*\S{4,}|(?:ist|is|lautet)?\s*(?:[„“\"'`]\S|(?=\S*[\d$%&#@*_])\S{4,}))"
+    r"|\b(?:token|secret|api[ _-]?key|(?:api-?|zugangs)?schl[üu]ssel|pin)\b\s*(?:[=:]|ist\b|is\b|lautet\b)?\s*[„“\"'`]?(?=\S*\d)[^\s]{4,}"
+    r"|(?<![\w/+-])(?=[\w/+-]*\d)(?=[\w/+-]*[A-Za-z])[A-Za-z0-9_/+-]{32,}")
 _G = r"[A-ZÄÖÜ][\wäöüß&.-]*"
 MUSTER = (
     ("url", re.compile(r"(?i)\b(?:[a-z][a-z0-9+.-]*://|www\.)\S+")),

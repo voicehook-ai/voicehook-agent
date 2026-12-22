@@ -183,6 +183,38 @@ def test_open_sends_text_and_sentence_as_they_are(welt, monkeypatch):
     assert welt.s.fuer("a", welt.t) == {}
 
 
+OFFEN_NEIN = ["Passwort: Sommer", "Passwort ist Sommer2026", "Kennwort „Sommer“", "sk-ant-api03-abcDEF123456", "Bearer abcdefghijkl",  # gitleaks:allow
+              "Token: ab12cd34", "API-Schlüssel ist x9f8e7", "PIN 4711", "postgres://a:geheim@db", "eyJhbGciOiJIUzI1NiJ9",  # gitleaks:allow
+              "9f8e7d6c5b4a39281706f5e4d3c2b1a0"]
+OFFEN_JA = ["Das Passwort ist geändert.", "Der Token ist abgelaufen.", "Token fehlt noch, wartet auf Bruno.", "Prüft 3 Schlüssel in orb.",
+            "Wartet auf Herrn Muster von Kunde X, 450 Euro, a@b.de, +49 171 2345678.", "Neuer Passwort-Dialog ist fertig.",
+            "Commit 51b75329 gepusht, PR 246 offen.", "4883 Token verbraucht."]
+
+
+@pytest.mark.parametrize("satz", OFFEN_NEIN)
+def test_open_holds_back_a_sentence_with_a_secret(welt, satz):
+    welt.s.modus(True)
+    welt.antwort = lambda t: f"Setzt den Zugang neu, {satz} für alle."
+    welt.s.runde([welt.row("a", "Text")])
+    assert welt.s.fuer("a", welt.t) == {} and welt.log[-1]["gruende"] == "geheim:1"
+
+
+@pytest.mark.parametrize("satz", OFFEN_JA)
+def test_open_lets_everything_else_through(welt, satz):
+    welt.s.modus(True)
+    welt.antwort = lambda t: satz
+    welt.s.runde([welt.row("a", "Text")])
+    assert welt.s.fuer("a", welt.t)["satz"] == satz
+
+
+def test_block_list_never_in_the_prompt(welt):
+    S.vact._private_dir(S.vact.state_root())
+    (S.vact.state_root() / Z.NAMEN_DATEI).write_text("Geheimkunde\n")
+    welt.s.runde([welt.row("a", "Text")])
+    assert Proz.zuletzt.sperr == ["Geheimkunde"]
+    assert "Geheimkunde" not in json.dumps([welt.calls, welt.log, Z.modell_cmd(welt.s.env)])
+
+
 def test_lists_from_file_and_titles():
     S.vact._private_dir(S.vact.state_root())
     (S.vact.state_root() / Z.NAMEN_DATEI).write_text("# Kunden\nHorizont\n\n")
@@ -218,7 +250,7 @@ def test_sentence_travels_only_when_switched_on(monkeypatch, capsys):
 
 
 def test_open_command_flag_and_raw_names(capsys, tmp_path):
-    assert S.main("open", list_fn=lambda c, n: []) == 0 and "open, unfiltered" in capsys.readouterr().out
+    assert S.main("open", list_fn=lambda c, n: []) == 0 and "open, only secrets held back" in capsys.readouterr().out
     cfg = S.load_config()
     assert cfg["on"] and cfg["saetze"] and cfg["offen"]
     (tmp_path / "sessions").mkdir()

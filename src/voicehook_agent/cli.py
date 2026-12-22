@@ -6496,7 +6496,7 @@ def main(argv: list[str] | None = None) -> None:
         "agenten-stand", help="the caretaker sends name and state of all local sessions to your account every "
         "minute, also without a call, so Delta knows every agent (opt-in per machine, default off)")
     p_ast.add_argument("op", choices=("on", "open", "off", "status", "filter-einrichten"),
-                       help="open = with sentences and without any filtering")
+                       help="open = with sentences, unfiltered except passwords and keys")
     p_ast.add_argument("--saetze", action="store_true", default=False,
                        help="also one short filtered sentence per session (needs filter-einrichten once)")
     p_ast.add_argument("--ordner", action="append", default=[], help="only sessions whose working dir is inside DIR (repeatable)")

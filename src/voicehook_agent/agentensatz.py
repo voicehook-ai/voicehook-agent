@@ -7,8 +7,8 @@ The model is the machine's own `claude` login (haiku, low effort): the provider 
 and it only sees the cleaned text. Cheap: only sessions whose message changed, one call per TAKT_S at most, inside the
 token budget per hour ($VOICEHOOK_WATCH_TOKENS_PER_HOUR). `$VOICEHOOK_WATCH_MODEL_CMD` swaps the model.
 
-Mode open (`agenten-stand open`, Oliver 22.12.: "without any filtering"): the raw message goes to the model and its
-sentence to the account as it is, with names, numbers and details; no filter environment needed.
+Mode open (`agenten-stand open`, Oliver 22.12.: names in, secrets out): the raw message goes to the model and its
+sentence to the account as it is, with names, numbers and details; no filter environment needed. One lock: a sentence with a password or key is not sent.
 
 Fail closed (not in open): no filter environment, a filter error or a hit in the finished sentence -> no sentence. The log gets counts
 and reasons, never a text. stdlib only; the filter runs with the python of its own environment.
@@ -29,6 +29,7 @@ from collections import deque
 from pathlib import Path
 
 from . import activity as vact
+from . import satzfilter as vfilter
 from . import watch as W
 from . import watchjoin as vjoin
 
@@ -276,7 +277,10 @@ class Saetze:
         if offen:
             roh, toks = self.modell(cmd, [t[:OPEN_TEXT_MAX] for _k, _h, t in neu])
             self.spent.append((now, toks))
-            self._merken(gen, neu, {i: " ".join(s.split())[:OPEN_SATZ_MAX] for i, s in roh.items()}, now, toks, "")
+            ganz = {i: " ".join(s.split()) for i, s in roh.items()}
+            fertig = {i: s[:OPEN_SATZ_MAX] for i, s in ganz.items() if not vfilter.GEHEIM_OPEN.search(s)}
+            weg = len(ganz) - len(fertig)
+            self._merken(gen, neu, fertig, now, toks, f"geheim:{weg}" if weg else "")
             return
         p = self.prozess(py, *listen([r["name"] for r in rows]))
         try:
