@@ -138,7 +138,7 @@ def test_name_and_model_come_from_the_session(tmp_path, monkeypatch):
 
 
 def test_join_argv_has_an_end():
-    known, unknown = callin.join_argv(URL, "Cara", "m", 4711), callin.join_argv(URL, "Cara", "m", 0)
+    known, unknown = callin.join_argv("Cara", "m", 4711), callin.join_argv("Cara", "m", 0)
     assert known[0] == sys.executable and known[-4:] == ["--idle-timeout", "0", "--owner-pid", "4711"]
     assert "--idle-timeout" not in unknown and "--owner-pid" not in unknown
 
@@ -148,7 +148,10 @@ def test_start_join_waits_for_the_socket_and_notices_a_dead_join(tmp_path, monke
     live = iter([[], [], [room]])
     monkeypatch.setattr(callin.vsession, "live_sessions", lambda: next(live))
     alive = type("P", (), {"poll": lambda self: None})
-    assert callin.start_join(URL, ROOM, "Cara", "m", popen=lambda *a, **k: alive(), sleep=lambda s: None) is True
+    seen = []
+    assert callin.start_join(URL, ROOM, "Cara", "m", popen=lambda *a, **k: seen.append((a, k)) or alive(),
+                             sleep=lambda s: None) is True
+    assert "invite=" not in str(seen[0][0]) and seen[0][1]["env"]["VOICEHOOK_INVITE_URL"] == URL
     monkeypatch.setattr(callin.vsession, "live_sessions", list)
     dead = type("P", (), {"poll": lambda self: 1})
     assert callin.start_join(URL, ROOM, "Cara", "m", popen=lambda *a, **k: dead(), sleep=lambda s: None) is False

@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import activity as vact
 from . import agentkey as vagentkey
+from . import invitelink as vlink
 from . import multisession as vmulti
 from . import session as vsession
 
@@ -73,8 +74,8 @@ def own_model() -> str:
     return UNKNOWN_MODEL
 
 
-def join_argv(url: str, name: str, model: str, owner_pid: int) -> list[str]:
-    args = ["join", url, "--name", name, "--model", model, "--json", "--keep-alive"]
+def join_argv(name: str, model: str, owner_pid: int) -> list[str]:
+    args = ["join", "-", "--name", name, "--model", model, "--json", "--keep-alive"]
     if owner_pid > 1:   # without a known owner the idle timeout of join stays on: never a join nobody ends
         args += ["--idle-timeout", "0", "--owner-pid", str(owner_pid)]
     return [sys.executable, "-I", "-c", _BOOT, str(Path(__file__).resolve().parents[1]), *args]
@@ -92,8 +93,8 @@ def start_join(url: str, room: str, name: str, model: str, *, popen=subprocess.P
     fd = os.open(vact.state_root() / "call-me-join.log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC
                  | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
-        p = popen(join_argv(url, name, model, owner_pid()), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                  stderr=fd, start_new_session=True, close_fds=True)
+        p = popen(join_argv(name, model, owner_pid()), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                  stderr=fd, start_new_session=True, close_fds=True, env={**os.environ, vlink.ENV: url})
     finally:
         os.close(fd)
     end = clock() + JOIN_UP_S
