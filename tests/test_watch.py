@@ -1444,6 +1444,17 @@ def _active_tp(root, stem):
     return str(tp)
 
 
+def test_room_joins_finds_a_join_whose_link_is_only_in_the_environment(tmp_path):
+    """0.42: the link left the process list (invitelink.py), the watcher must still see who is in the call."""
+    from voicehook_agent import invitelink
+    proc, argv = tmp_path / "proc", ["python", "/x/voicehook-agent", "join", "-", "--name", "Ines"]
+    link = "https://voicehook.ai/r/{}?invite=x"
+    _fake_proc(proc, 1, argv, {invitelink.ENV: link.format("room-x"), "CLAUDE_CODE_SESSION_ID": "drin"})
+    _fake_proc(proc, 2, argv, {invitelink.ENV: link.format("room-y"), "CLAUDE_CODE_SESSION_ID": "anderer-raum"})
+    _fake_proc(proc, 3, argv, {"NOTE": link.format("room-x"), "CLAUDE_CODE_SESSION_ID": "andere-variable"})
+    assert J.room_joins({"room": "room-x"}, proc_root=proc) == ({"drin"}, set())
+
+
 def test_room_joins_reads_session_ids_of_own_room_only(tmp_path):
     proc = tmp_path / "proc"
     room = _relay().get("room") or "room-x"

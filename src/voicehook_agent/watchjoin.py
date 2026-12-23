@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 
 from . import activity as vact
+from . import invitelink as vlink
 from . import multisession as vmulti
 from . import session as vsession
 from . import sessionnames as vnames
@@ -182,8 +183,8 @@ def room_joins(rel: dict, *, proc_root: Path = Path("/proc"), sess_root: Path | 
     """0.35.6 (Oliver 06.11.: "fragt mich der Sessionwatcher staendig, ob Leute in den Call
     sollen, die schon im Call sind"): sessions of THIS machine that sit in THIS room with
     their OWN join (data channel). Returns (transcript stems, names).
-    (a) /proc (Linux): every running `voicehook-agent join` whose command line names this
-        room; its environment carries the session id of the Claude Code / Codex session
+    (a) /proc (Linux): every running `voicehook-agent join` whose command line or link
+        variable (invitelink.py) names this room; its environment carries the session id of the Claude Code / Codex session
         that started it (CLAUDE_CODE_SESSION_ID / CODEX_THREAD_ID = transcript stem).
     (b) ONLY without /proc (Mac): every join dir of the room with a control socket that still
         answers: its name (identity prefix). Names are a fallback, they are fuzzy.
@@ -202,11 +203,13 @@ def room_joins(rel: dict, *, proc_root: Path = Path("/proc"), sess_root: Path | 
             line = " ".join(cmd)
             if "join" not in cmd or ("voicehook-agent" not in line and "voicehook_agent" not in line):
                 continue
-            if f"/r/{room}" not in line and f"room={room}" not in line:
-                continue
             try:
                 env = (d / "environ").read_bytes().split(b"\0")
             except OSError:
+                continue
+            # the link is not in the arguments any more but in the environment (invitelink.py)
+            line += "".join(" " + e.decode("utf-8", "replace") for e in env if e.startswith(vlink.ENV.encode() + b"="))
+            if f"/r/{room}" not in line and f"room={room}" not in line:
                 continue
             for e in env:
                 k, _, v = e.decode("utf-8", "replace").partition("=")

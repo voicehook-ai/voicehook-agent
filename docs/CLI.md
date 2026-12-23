@@ -1038,6 +1038,15 @@ Needs the owner agent key (`VOICEHOOK_AGENT_KEY`, above). The label is `--name`,
 one JSON line (`{"ok": true, "type": "roster", "entry": {...}}` or `{"ok": false, "error", "detail"}`).
 The account owner edits every row on the account API (`PUT /api/account/roster/{name}`).
 
+### The invite link and the process list
+
+Every user of a machine can read the arguments of every process (`ps`). `join '<link>'` moves the link out of its own
+arguments right after the start. The shell that started it may still show it, so on a shared machine pass it like this:
+
+```bash
+VOICEHOOK_INVITE_URL="$LINK" voicehook-agent join - --name <Name> --model <Model>   # or the link as first line on stdin
+```
+
 ### Phone the human: `call-me` (Unreleased: one command does everything)
 
 ```bash

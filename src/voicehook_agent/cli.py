@@ -5889,7 +5889,7 @@ def main(argv: list[str] | None = None) -> None:
         "join", help="join a voicehook.ai call as an agent",
         epilog=_CALL_TOOLS_HINT + "\n\n" + __doc__[__doc__.index("Activity log (0.13.0)"):],
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    p_join.add_argument("invite_url", help="full invite link https://voicehook.ai/r/<slug>?invite=<code>  OR  bare <slug>")
+    p_join.add_argument("invite_url", nargs="?", default=None, help="full invite link https://voicehook.ai/r/<slug>?invite=<code>  OR  bare <slug>  OR  - (link from $VOICEHOOK_INVITE_URL, else the first line of stdin: never visible in the process list)")
     p_join.add_argument("--name", default=None, help="REQUIRED. Your OWN display name in the call (<dein-eigener-Name>). Shown in the web Agent chip as 'Name · model', becomes the identity prefix and the name spoken in the auto-greet. Nenn deinen echten Modell-/Herstellernamen, nie 'Claude', wenn du nicht Claude bist.")
     p_join.add_argument("--identity", default=None, help="explicit full identity (overrides --name)")
     p_join.add_argument("--model", default=None, help="REQUIRED. Self-report: the exact model you run on (e.g. 'opus-5.5', 'deepseek-v4-pro'). Shown in the web Agent chip.")
@@ -6661,6 +6661,12 @@ def main(argv: list[str] | None = None) -> None:
         from . import mcpserver
         sys.exit(mcpserver.main(["--agent", args.agent] if args.agent else []))
     if args.cmd == "join":
+        from . import invitelink as vlink
+        if argv is None:
+            vlink.hide(args.invite_url)   # replaces this process once, then the link is no argument any more
+        args.invite_url = vlink.resolve(args.invite_url)
+        if not args.invite_url:
+            ap.error("join needs the invite link: as argument, in $VOICEHOOK_INVITE_URL or with - on stdin")
         missing = _missing_self_report(args.name, args.model)
         if missing:
             print(f"{SELF_REPORT_ERROR}\n(fehlt: {', '.join(missing)})", file=sys.stderr)
