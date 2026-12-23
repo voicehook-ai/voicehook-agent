@@ -208,6 +208,7 @@ def room_joins(rel: dict, *, proc_root: Path = Path("/proc"), sess_root: Path | 
             except OSError:
                 continue
             # the link is not in the arguments any more but in the environment (invitelink.py)
+            # /proc shows the environment the process STARTED with: still there after the join removed the variable
             line += "".join(" " + e.decode("utf-8", "replace") for e in env if e.startswith(vlink.ENV.encode() + b"="))
             if f"/r/{room}" not in line and f"room={room}" not in line:
                 continue

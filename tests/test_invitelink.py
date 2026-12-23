@@ -56,3 +56,22 @@ def test_real_process_hides_the_link_keeps_pid_and_stdin():
     finally:
         p.kill()
         p.wait()
+
+
+@pytest.mark.skipif(not Path("/proc/self/environ").exists(), reason="needs /proc")
+def test_watcher_finds_a_real_join_after_it_removed_the_variable():
+    """Review Ines #250: /proc/<pid>/environ keeps the block of the start, whatever the process removes later."""
+    from voicehook_agent import watchjoin
+    code = (f"import os, sys; sys.path.insert(0, {SRC!r})\n"
+            "from voicehook_agent import invitelink as l\n"
+            "l.resolve('-'); print(l.ENV in os.environ, flush=True); sys.stdin.readline()")
+    p = subprocess.Popen([sys.executable, "-c", code, "voicehook-agent", "join", "-"], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, text=True,
+                         env={**os.environ, link.ENV: URL, "CLAUDE_CODE_SESSION_ID": "echte-sitzung"})
+    try:
+        assert p.stdout.readline().strip() == "False"
+        assert "echte-sitzung" in watchjoin.room_joins({"room": "blau-tiger-wald-AB12"})[0]
+        assert "echte-sitzung" not in watchjoin.room_joins({"room": "blau-tiger-wald-AB13"})[0]
+    finally:
+        p.kill()
+        p.wait()
