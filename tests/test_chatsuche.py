@@ -178,7 +178,7 @@ def test_timeout(tmp_path):
 
 
 def test_program_error(tmp_path):
-    p, _ = _fake(tmp_path, "sys.exit(3)")
+    p, _ = _fake(tmp_path, "sys.exit(1)")
     assert run(cs.run("frage", env=_env(p))) == {"ok": False, "grund": "fehler"}
 
 
@@ -261,3 +261,60 @@ def test_real_index_cases():
     assert run(cs.run("$(id); rm"))["ok"]
     alle = run(cs.run("Signatur-Login Cockpit"))
     assert alle["ok"] and alle["treffer"] and {h["bereich"] for h in alle["treffer"]} <= set(ALL4)
+
+
+# --- `voicehook-agent suche` ---------------------------------------------------------------
+
+def _suche(monkeypatch, p, *argv):
+    monkeypatch.setenv(cs.ENV_BIN, str(p))
+    with pytest.raises(SystemExit) as e:
+        cli.main(["suche", *argv])
+    return e.value.code
+
+
+def test_suche_prints_hits(tmp_path, monkeypatch, capsys):
+    p, rec = _fake(tmp_path, f"print(json.dumps({ROWS!r}))")
+    assert _suche(monkeypatch, p, "Signatur Login") == 0
+    out = capsys.readouterr().out
+    assert "2026-12-10 09:15 · myrepo" in out and "Signatur-Login" in out
+    assert "/home/someone" not in out and "abcdef12" not in out
+    assert json.loads(rec.read_text())[-2:] == ["--", "Signatur Login"]
+
+
+def test_suche_refused_is_not_no_hits(tmp_path, monkeypatch, capsys):
+    p, _ = _fake(tmp_path, "sys.exit(3)")
+    assert _suche(monkeypatch, p, "frage") == 3
+    cap = capsys.readouterr()
+    assert "Gesperrt" in cap.err and "Keine Treffer" not in cap.out + cap.err
+    assert _suche(monkeypatch, p, "frage", "--json") == 3
+    assert json.loads(capsys.readouterr().out) == {"ok": False, "grund": "gesperrt"}
+
+
+def test_suche_no_hits_error_and_not_set_up_differ(tmp_path, monkeypatch, capsys):
+    p, _ = _fake(tmp_path, "print('[]')")
+    assert _suche(monkeypatch, p, "frage") == 0
+    assert "Keine Treffer." in capsys.readouterr().out
+    p, _ = _fake(tmp_path, "sys.exit(1)")
+    assert _suche(monkeypatch, p, "frage") == 1
+    assert _suche(monkeypatch, tmp_path / "gibtsnicht", "frage") == 4
+    assert _suche(monkeypatch, p, "  ") == 2
+    assert "Keine Treffer" not in capsys.readouterr().out
+
+
+def test_suche_program_sees_the_callers_directory_and_environment(tmp_path, monkeypatch, capsys):
+    """The program recognizes the caller by itself: working directory and TMUX must pass unchanged."""
+    p, _ = _fake(tmp_path, "import os\nprint(json.dumps([{'bereich': 'org', 'ts': '', 'head': 'x',"
+                           " 'text': os.path.basename(os.getcwd()) + ' ' + os.environ.get('TMUX', '-')}]))")
+    d = tmp_path / "kundenordner"
+    d.mkdir()
+    monkeypatch.chdir(d)
+    monkeypatch.setenv("TMUX", "tmuxwert")
+    assert _suche(monkeypatch, p, "frage") == 0
+    assert "kundenordner tmuxwert" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("opt", ["--bereich", "--head", "--kunde"])
+def test_suche_has_no_option_for_caller_or_area(tmp_path, monkeypatch, opt):
+    p, rec = _fake(tmp_path, "print('[]')")
+    assert _suche(monkeypatch, p, "frage", opt, "org") == 2
+    assert not rec.exists()

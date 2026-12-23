@@ -3,6 +3,10 @@
 voicehook-agent CLI. Older versions: the GitHub releases (`cli-v*`) and the version notes in
 [docs/CLI.md](docs/CLI.md).
 
+## Unreleased
+
+- **Search your agents' conversations: `voicehook-agent suche "<question>"` (Oliver 22.12.).** Uses the same local search program and limits as Delta's search (`chatsuche.run`), nothing leaves the machine. The program recognizes the caller by itself, there is no option for caller or area. A refusal of the program (exit code 3) now arrives as `gesperrt` with exit code 3, also on Delta's path, instead of a general `fehler`; it is never shown as "no hits".
+
 ## 0.41.1
 
 - **Every agent gets its sentence.** `agenten-stand open`: finished reports and short replies were taken for "no work", and an answer written as "1)" or "1." instead of "1|" lost up to 12 sessions until the next round. Both fixed.
