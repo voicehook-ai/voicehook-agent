@@ -5043,6 +5043,50 @@ def _run_notify(args, *, client=None, new=None, has_join=None) -> int:
     return client(args)
 
 
+def _run_call(args, *, client=None, has_join=None) -> int:
+    """`call-me`. With a running join of this session: phone the human into that call. Without one and with the
+    account key: start the call, phone them, join on pickup and listen (callin.py, Oliver 23.12.)."""
+    from . import callin as vcallin
+    client = _run_client if client is None else client
+    has_join = (lambda: bool(vsession.split_owned(vsession.live_sessions())[0])) if has_join is None else has_join
+    base = (args.base or os.environ.get("VOICEHOOK_API_BASE") or "https://voicehook.ai").rstrip("/")
+    key = vagentkey.for_base(vagentkey.get(), base)
+    try:
+        running = has_join()
+    except Exception:  # noqa: BLE001  unknown: let the client decide as before
+        running = True
+    if running or args.session or not key:
+        return client(args)
+    try:
+        req = phone_request("call_me", args.reason, args.message)
+    except ValueError as e:
+        _print_json({"ok": False, "type": "error", "error": "invalid_value", "detail": str(e)})
+        return 2
+    payload = {k: v for k, v in req.items() if k in ("reason", "message") and v}
+    headers = {"user-agent": _USER_AGENT, "x-vh-cli": _VERSION, **vagentkey.headers(key)}
+
+    def post(_req: dict) -> tuple[dict | None, int]:
+        try:
+            r = httpx.post(f"{base}/api/agent/call_me", json=payload, headers=headers,
+                           timeout=PHONE_HTTP_TIMEOUT_S["call_me"])
+        except httpx.HTTPError:
+            return None, 0
+        try:
+            body = r.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return ({"detail": "unexpected answer"}, r.status_code) if r.status_code >= 400 else (None, 0)
+        return body, r.status_code
+
+    def listen(room: str) -> int:
+        return _run_listen(argparse.Namespace(session=room, wait=5.0, timeout=0.0, poll=LISTEN_POLL_S))
+
+    print("[info] phoning the human; the rest happens by itself", file=sys.stderr, flush=True)
+    return vcallin.run(payload, key=key, post=post, listen=listen, emit=_print_json,
+                       name=args.name, model=args.model)
+
+
 def _run_bridge_session(args) -> int:
     """0.13.0 `bridge-session --save JSON [--base URL] | --clear`. Never prints the token."""
     if args.clear:
@@ -6455,8 +6499,10 @@ def main(argv: list[str] | None = None) -> None:
             ("notify-me", "notify_me", ("text the human who owns the call: SMS with a single-use "
                                         "10-min link back into the call, a phone call follows "
                                         "after 2 min if unopened")),
-            ("call-me", "call_me", ("phone the human who owns the call on their confirmed "
-                                    "number; blocks until the call ends"))):
+            ("call-me", "call_me", ("phone the human. ONE command is enough: no call yet = it starts "
+                                    "one, phones them, puts you in it when they pick up and ends with "
+                                    "the first thing they say. Run it with the harness's background "
+                                    "mode. Already in a call: phones them into it"))):
         p_ph = sub.add_parser(name, help=f"{what}; the account's rules decide (refused -> why). "
                               "Prints the server's JSON")
         p_ph.add_argument("--reason", required=True, choices=PHONE_REASONS,
@@ -6472,6 +6518,11 @@ def main(argv: list[str] | None = None) -> None:
             p_ph.add_argument("--base", default=None, metavar="URL",
                               help="with --new-call: server base (default $VOICEHOOK_API_BASE or "
                               "https://voicehook.ai)")
+        if kind == "call_me":
+            p_ph.add_argument("--name", default=None, help="your name in the call (default: this session's name)")
+            p_ph.add_argument("--model", default=None, help="your model (default: read from this session)")
+            p_ph.add_argument("--base", default=None, metavar="URL",
+                              help="server base (default $VOICEHOOK_API_BASE or https://voicehook.ai)")
         _add_session(p_ph)
     p_wa = sub.add_parser(
         "watch", help="0.32.0: ONE detached watcher per machine while a call is active: keeps "
@@ -6684,10 +6735,15 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(130)
     if args.cmd == "notify-me":
         sys.exit(_run_notify(args))
+    if args.cmd == "call-me":
+        try:
+            sys.exit(_run_call(args))
+        except KeyboardInterrupt:
+            sys.exit(130)
     if args.cmd == "upload":
         sys.exit(_run_upload(args))
     if args.cmd in ("say", "next", "says", "leave", "rejoin", "status", "activity", "decide",
-                    "helper-credential", "vocab", "ui", "call-me", "board", "send-data",
+                    "helper-credential", "vocab", "ui", "board", "send-data",
                     "transcript", *DELTA_KINDS):
         sys.exit(_run_client(args))
     if args.cmd == "show":

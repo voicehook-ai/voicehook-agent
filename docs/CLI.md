@@ -1038,6 +1038,22 @@ Needs the owner agent key (`VOICEHOOK_AGENT_KEY`, above). The label is `--name`,
 one JSON line (`{"ok": true, "type": "roster", "entry": {...}}` or `{"ok": false, "error", "detail"}`).
 The account owner edits every row on the account API (`PUT /api/account/roster/{name}`).
 
+### Phone the human: `call-me` (Unreleased: one command does everything)
+
+```bash
+voicehook-agent call-me --reason decision [--message "Deploy now?"]   # done | blocked | decision
+```
+
+Run it with your harness's background mode. No call yet: it starts one, phones the human, puts you in the call when they
+pick up and ends with the first thing they say. Then `voicehook-agent say "..."` and `voicehook-agent listen`. You pass no
+room and copy no link. Already in a call: it phones them into that call.
+
+| Exit | Meaning |
+|---|---|
+| 0 | you are in the call, the last line is what they said |
+| 1 | not reached, refused by the account's rules (`why`), or the join did not come up (then with the link) |
+| 3 | the call ended |
+
 ### Search your agents' conversations: `suche` (Unreleased)
 
 ```bash
