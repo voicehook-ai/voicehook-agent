@@ -6579,7 +6579,16 @@ def main(argv: list[str] | None = None) -> None:
     p_wst = wi_sub.add_parser("status", help="entries on the server per source + the last local run")
     p_wst.add_argument("--json", action="store_true", default=False, help="one JSON line")
     wi_sub.add_parser("forget", help="delete every entry of this machine's key on the server")
+    p_su2 = sub.add_parser(
+        "suche", help="search the conversations of your own agents on this machine (local chat index, "
+        "optional program in $VOICEHOOK_CHATSUCHE_BIN); prints time, agent and an excerpt, nothing "
+        "leaves the machine. Exit 0 searched, 1 error, 2 empty question, 3 refused for this session, "
+        "4 not set up")
+    p_su2.add_argument("frage", metavar="QUESTION", help="what you are looking for, in your own words")
+    p_su2.add_argument("--json", action="store_true", default=False, help="the result as one JSON line")
     args = ap.parse_args(argv)
+    if args.cmd == "suche":
+        sys.exit(vchatsuche.cli_main(args.frage, as_json=args.json))
     if args.cmd == "wissen":
         sys.exit(_run_wissen(args))
     if args.cmd == "bridge-session":

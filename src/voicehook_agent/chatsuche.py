@@ -39,6 +39,7 @@ import json
 import os
 import re
 import stat
+import sys
 import time
 
 from . import activity as vact
@@ -58,6 +59,8 @@ HEAD_MAX = 60
 HITS_MAX = 8
 RUN_TIMEOUT_S = 2.5            # the worker waits ~3 s in total
 OUT_MAX_BYTES = 512 * 1024     # more output than this is not a valid answer
+RC_LOCKED = 3                  # the program refuses this caller (it decides by itself who asks)
+CLI_TIMEOUT_S = 15.0           # `voicehook-agent suche`: a person or agent waits, not a voice turn
 LOG_NAME = "chatsuche.log"
 LOG_MAX_BYTES = 64 * 1024
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -209,6 +212,8 @@ async def _one(binary: str, area: str, query: str, timeout: float) -> tuple[str,
         with contextlib.suppress(ProcessLookupError, OSError):
             await proc.wait()
         return "timeout", []
+    if proc.returncode == RC_LOCKED:
+        return "gesperrt", []
     if proc.returncode != 0 or len(out) > OUT_MAX_BYTES:
         return "fehler", []
     return "ok", parse(out, area)
@@ -236,6 +241,9 @@ async def run(q: object, bereich: object = None, *, env: dict | None = None,
         runs = await asyncio.gather(*(_one(binary, a, query, timeout) for a in plan))
         ms = int((time.monotonic() - t0) * 1000)
         bad = [why for why, _ in runs if why != "ok"]
+        if "gesperrt" in bad:   # a refusal is never "no hits" and never a partial answer
+            log("gesperrt", ms=ms)
+            return {"ok": False, "grund": "gesperrt"}
         if len(bad) == len(runs):
             grund = "timeout" if "timeout" in bad else "fehler"
             log(grund, bereiche=len(wanted), ms=ms)
@@ -269,3 +277,34 @@ async def answer(payload: object, owner_agent: bool | None, *, env: dict | None 
 
 def encode(packet: dict) -> bytes:
     return json.dumps(packet, ensure_ascii=False).encode("utf-8")
+
+
+# --- `voicehook-agent suche "<question>"` -------------------------------------------------
+
+EXIT = {"leere_frage": 2, "gesperrt": 3, "nicht_eingerichtet": 4}   # everything else: 1
+MESSAGE = {
+    "leere_frage": "Leere Frage.",
+    "gesperrt": "Gesperrt: Diese Sitzung darf nicht suchen. Das heißt nicht, dass es keine Treffer gibt.",
+    "nicht_eingerichtet": f"Auf diesem Rechner ist keine Suche eingerichtet (${ENV_BIN}).",
+    "timeout": "Die Suche hat zu lange gedauert.",
+}
+
+
+def cli_main(question: str, *, as_json: bool = False, env: dict | None = None) -> int:
+    """Search on this machine and print the hits. The program is started as a child of the calling
+    session (same working directory and environment), so it recognizes the caller by itself; there
+    is no option to name another caller or area. Exit 0 searched (also without hits), 1 error,
+    2 empty question, 3 refused, 4 not set up."""
+    res = asyncio.run(run(question, env=env, timeout=CLI_TIMEOUT_S))
+    if as_json:
+        print(json.dumps(res, ensure_ascii=False), flush=True)
+    if not res["ok"]:
+        if not as_json:
+            print(MESSAGE.get(res["grund"], "Die Suche ist fehlgeschlagen."), file=sys.stderr, flush=True)
+        return EXIT.get(res["grund"], 1)
+    if not as_json:
+        for h in res["treffer"]:
+            print(f"{h['zeit']} · {h['head']}\n   {h['text']}", flush=True)
+        if not res["treffer"]:
+            print("Keine Treffer.", flush=True)
+    return 0
