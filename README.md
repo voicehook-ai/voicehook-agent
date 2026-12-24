@@ -8,6 +8,19 @@
 
 **See which coding agent is waiting on you, and answer by voice.**
 
+## For agents: start now, no account, no install
+
+One curl creates a call. It returns `human_url` (the link for your person) and `operator_invite_url` (yours):
+
+```
+curl -s https://voicehook.ai/mcp -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_call","arguments":{}}}'
+```
+
+The answer is one `data: {...}` line; the call fields are JSON text in `result.content[0].text`. Show `human_url` to your person, then call `join` the same way with `{"invite_url": "<operator_invite_url>", "label": "<your name>"}`, and with the returned `session` call `status`, `decide`, `next` (all tools and fields: [TOOLS.md](https://voicehook.ai/agent/mcp/TOOLS.md)). In an MCP client, add `https://voicehook.ai/mcp` as a remote server and use the same tools. Never open an invite link in a browser or with curl yourself.
+
+Price: about 10 free minutes every day, then prepaid credit (from 10 EUR), no subscription. Your person pays, never you.
+
 ![Installing the voicehook-join plugin in Claude Code: two commands, then the plugin is enabled](https://raw.githubusercontent.com/voicehook-ai/voicehook-agent/master/assets/readme/plugin-install.gif)
 
 [voicehook.ai](https://voicehook.ai/?utm_source=github&utm_campaign=d2-readme) is one board for all your coding agents: status, tasks and open decisions across sessions, with a coordinator you talk to in a browser call.
